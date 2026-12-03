@@ -43,7 +43,13 @@ class Settings(BaseSettings):
     payout_minimum_cents: int = 500
 
     # CORS
-    cors_origins: list[str] = ["http://localhost:3000"]
+    cors_origins: list[str] = [
+        "http://localhost:3000",
+        "http://localhost:8081",
+        "http://localhost:19006",
+        "http://127.0.0.1:3000",
+        "http://127.0.0.1:8081",
+    ]
 
     # Avatars
     avatar_max_bytes: int = 2 * 1024 * 1024

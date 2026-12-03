@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from src.core.errors import NotFound, ValidationError
-from src.db.models import Offer, Receipt, User
+from src.db.models import Offer, OfferActivation, Receipt, User
 
 CATEGORIES = {
     "grocery",
@@ -91,6 +91,14 @@ class OfferOut(BaseModel):
 class RetailerOfferOut(OfferOut):
     reserved_cents: int
     owner_id: uuid.UUID | None
+
+
+class OfferActivationOut(BaseModel):
+    id: uuid.UUID
+    offer_id: uuid.UUID
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
 
 
 def _available(offer: Offer) -> bool:
@@ -222,3 +230,38 @@ def retailer_claim_stats(db: Session, owner: User) -> list[dict]:
         }
         for r in rows
     ]
+
+
+def activate_offer(db: Session, user: User, offer_id: uuid.UUID) -> OfferActivation:
+    """Record shopper intent to activate an offer. Idempotent; no cashback,
+    ledger entry, budget reservation, or counter change."""
+    offer = db.get(Offer, offer_id)
+    if offer is None:
+        raise NotFound()
+    if not _available(offer):
+        raise ValidationError("Offer is not currently available.")
+    existing = db.scalar(
+        select(OfferActivation).where(OfferActivation.user_id == user.id, OfferActivation.offer_id == offer_id)
+    )
+    if existing is not None:
+        return existing  # idempotent; never create a second activation
+    activation = OfferActivation(user_id=user.id, offer_id=offer_id)
+    db.add(activation)
+    db.flush()
+    return activation
+
+
+def list_offer_activations(db: Session, user: User, *, page: int, page_size: int) -> dict:
+    stmt = (
+        select(OfferActivation)
+        .where(OfferActivation.user_id == user.id)
+        .order_by(OfferActivation.created_at.desc())
+    )
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = db.scalars(stmt.offset((page - 1) * page_size).limit(page_size)).all()
+    return {
+        "items": [OfferActivationOut.model_validate(r) for r in rows],
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+    }

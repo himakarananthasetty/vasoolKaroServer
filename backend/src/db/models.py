@@ -389,3 +389,16 @@ class AuditLog(Base):
         Index("idx_audit_entity", "entity_type", "entity_id"),
         Index("idx_audit_actor", "actor_user_id", "created_at"),
     )
+
+
+class OfferActivation(Base, TimestampMixin):
+    __tablename__ = "offer_activations"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    offer_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("offers.id"), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "offer_id", name="uq_offer_activation_user_offer"),
+        Index("idx_offer_activation_user_created", "user_id", "created_at"),
+    )

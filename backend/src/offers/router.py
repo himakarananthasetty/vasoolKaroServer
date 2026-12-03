@@ -28,6 +28,16 @@ def list_offers(
     return service.list_public_offers(db, page=page, page_size=page_size, category=category, q=q, sort=sort)
 
 
+@router.get("/offers/activations")
+def list_offer_activations(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return service.list_offer_activations(db, user, page=page, page_size=page_size)
+
+
 @router.get("/offers/{offer_id}")
 def get_offer(
     offer_id: uuid.UUID,
@@ -36,6 +46,17 @@ def get_offer(
 ):
     offer = service.get_public_offer(db, offer_id, user)
     return service.OfferOut.model_validate(offer)
+
+
+@router.post("/offers/{offer_id}/activate", status_code=200)
+def activate_offer(
+    offer_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    activation = service.activate_offer(db, user, offer_id)
+    db.commit()
+    return service.OfferActivationOut.model_validate(activation)
 
 
 @retailer_router.post("/offers", status_code=201)
