@@ -63,7 +63,7 @@ def list_system_settings(
     user: User = _super,
     db: Session = Depends(get_db),
 ):
-    return ok(service.list_system_settings(db), message="Settings fetched successfully")
+    return ok({"items": service.list_system_settings(db)}, message="Settings fetched successfully")
 
 
 @router.patch("/super-admin/system/settings/{key}")
@@ -97,6 +97,15 @@ def list_retailers(
     result = service.list_retailers(db, page=page, page_size=page_size, search=search)
     meta = page_meta(page, page_size, result["total"])
     return ok({"items": result["items"], "total": result["total"]}, message="Retailers fetched successfully", meta=meta)
+
+
+@router.get("/admin/retailers/{retailer_id}")
+def retailer_detail(
+    retailer_id: uuid.UUID,
+    user: User = _admin,
+    db: Session = Depends(get_db),
+):
+    return ok(service.retailer_detail(db, retailer_id), message="Retailer fetched successfully")
 
 
 @router.post("/admin/retailers", status_code=201)
@@ -229,6 +238,15 @@ def create_customer(
     customer_id = service.create_customer(db, user, full_name=body.full_name, email=body.email)
     db.commit()
     return ok({"id": customer_id}, message="Customer created successfully")
+
+
+@router.get("/admin/customers/{user_id}")
+def customer_detail(
+    user_id: uuid.UUID,
+    user: User = _admin,
+    db: Session = Depends(get_db),
+):
+    return ok(service.customer_detail(db, user_id), message="Customer fetched successfully")
 
 
 @router.get("/admin/customers/{user_id}/merchant-breakdown")

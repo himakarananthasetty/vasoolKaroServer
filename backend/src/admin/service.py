@@ -395,7 +395,7 @@ def _customer_stats(db: Session, user_id: uuid.UUID) -> dict[str, Any]:
         select(func.coalesce(func.sum(WalletLedger.amount_cents), 0)).where(
             WalletLedger.user_id == user_id,
             WalletLedger.amount_cents > 0,
-            WalletLedger.entry_type.in_(POSITIVE_LEDGER_TYPES),
+            WalletLedger.entry_type == "RECEIPT_CASHBACK",
         )
     )
     user_obj = db.get(User, user_id)
@@ -545,6 +545,28 @@ def customer_transactions(db: Session, user_id: uuid.UUID) -> list[dict]:
     ]
 
 
+def customer_detail(db: Session, user_id: uuid.UUID) -> dict:
+    u = db.get(User, user_id)
+    if u is None or u.account_type != "shopper" or u.deleted_at is not None:
+        raise NotFound()
+    stats = _customer_stats(db, u.id)
+    name = u.full_name or ""
+    return {
+        "id": u.id,
+        "initials": _initials(name, fallback=(u.email[:1] or "?").upper()),
+        "name": name or u.email,
+        "email": u.email,
+        "phone": u.phone_number or "",
+        "joined": _fmt_day(u.created_at),
+        "status": _user_status(u),
+        "receipts": stats["receipts"],
+        "cashbackCents": stats["cashback_cents"],
+        "balanceCents": stats["balance_cents"],
+        "lastActive": _fmt_dt(stats["last_active"]) or _fmt_dt(u.created_at),
+        "tone": _tone_for(str(u.id)),
+    }
+
+
 def create_customer(db: Session, admin: User, *, full_name: str, email: str) -> uuid.UUID:
     """Super-admin customer creation (admin-backend-handoff §7).
 
@@ -564,6 +586,37 @@ def create_customer(db: Session, admin: User, *, full_name: str, email: str) -> 
         business_name=None,
         action="admin.customer.create",
     )
+
+
+def retailer_detail(db: Session, retailer_id: uuid.UUID) -> dict:
+    u = db.get(User, retailer_id)
+    if u is None or u.account_type != "retailer" or u.deleted_at is not None:
+        raise NotFound()
+    offers_count = db.scalar(select(func.count()).select_from(Offer).where(Offer.owner_id == u.id)) or 0
+    cashback = db.scalar(
+        select(func.coalesce(func.sum(Receipt.cashback_cents), 0))
+        .join(Offer, Offer.id == Receipt.offer_id)
+        .where(Offer.owner_id == u.id, Receipt.status.in_(["APPROVED", "PAID"]))
+    )
+    distinct_customers = db.scalar(
+        select(func.count(func.distinct(Receipt.user_id)))
+        .join(Offer, Offer.id == Receipt.offer_id)
+        .where(Offer.owner_id == u.id, Receipt.status.in_(["APPROVED", "PAID"]))
+    ) or 0
+    name = u.business_name or u.full_name or u.email
+    return {
+        "id": u.id,
+        "initials": _initials(name),
+        "name": name,
+        "owner": u.full_name or "",
+        "location": u.address or "",
+        "status": _user_status(u),
+        "offers": int(offers_count),
+        "reach": _reach(int(distinct_customers)),
+        "cashbackCents": int(cashback or 0),
+        "tone": _tone_for(str(u.id)),
+        "email": u.email,
+    }
 
 
 def create_retailer(db: Session, admin: User, *, owner_name: str, email: str, business_name: str) -> uuid.UUID:
@@ -1135,14 +1188,43 @@ def _redact(detail: dict) -> dict:
     return {k: v for k, v in detail.items() if k.lower() not in _SENSITIVE_KEYS}
 
 
+_SCOPE_LABELS = {
+    "payout": "Payouts",
+    "user": "Customers",
+    "retailer": "Retailers",
+    "receipt": "Receipts",
+    "offer": "Offers",
+    "system_setting": "Settings",
+    "support_request": "Support",
+    "wallet_ledger": "Wallet",
+}
+
+_ACTION_LABELS = {
+    "payout.complete": "Completed payout",
+    "payout.cancel": "Cancelled payout",
+    "admin.customer.create": "Created customer",
+    "admin.retailer.create": "Created retailer",
+    "admin.customer.create.denied": "Denied customer creation",
+    "receipt.reverse": "Reversed receipt",
+    "receipt.review_approve": "Approved receipt",
+    "receipt.review_reject": "Rejected receipt",
+    "system_setting.update": "Updated setting",
+    "customers.list": "Viewed customers",
+    "customers.merchant_breakdown": "Viewed customer breakdown",
+    "customers.transactions": "Viewed customer transactions",
+    "support.status": "Updated support status",
+}
+
+
 def _audit_out(db: Session, a: AuditLog) -> dict:
     actor = db.get(User, a.actor_user_id) if a.actor_user_id else None
     return {
         "actor": actor.full_name if actor and actor.full_name else (actor.email if actor else "System"),
         "action": a.action,
+        "actionLabel": _ACTION_LABELS.get(a.action, a.action),
         "detail": _safe_detail_text(a),
         "time": _fmt_dt(a.created_at),
-        "scope": a.entity_type,
+        "scope": _SCOPE_LABELS.get(a.entity_type, a.entity_type),
         # extras
         "entity_id": a.entity_id,
         "actor_kind": a.actor_kind,

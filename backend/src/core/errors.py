@@ -17,7 +17,8 @@ class ApiError(Exception):
         super().__init__(self.message)
 
     def to_payload(self) -> dict:
-        payload = {"error": {"code": self.code, "message": self.message}}
+        # admin-backend-handoff §3 error envelope; keep `error` for existing clients.
+        payload = {"success": False, "message": self.message, "error": {"code": self.code, "message": self.message}}
         payload["error"].update(self.extra)  # type: ignore[arg-type]
         return payload
 
@@ -30,7 +31,7 @@ class ValidationError(ApiError):
 
 class Unauthorized(ApiError):
     status_code = 401
-    code = "unauthorized"
+    code = "UNAUTHENTICATED"
     message = "Authentication required."
 
 
@@ -46,7 +47,7 @@ class InvalidRefreshToken(Unauthorized):
 
 class Forbidden(ApiError):
     status_code = 403
-    code = "forbidden"
+    code = "FORBIDDEN"
     message = "Not allowed."
 
 

@@ -167,7 +167,7 @@ def test_system_settings_crud_super_only(client):
 
     r = client.get("/api/v1/super-admin/system/settings", headers=super_admin["headers"])
     assert r.status_code == 200
-    items = r.json()["data"]
+    items = r.json()["data"]["items"]
     assert any(s["key"] == "receipts.manual_review" for s in items)
     assert {"key", "label", "description", "enabled"} <= set(items[0])
 

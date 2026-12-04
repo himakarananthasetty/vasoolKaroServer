@@ -36,7 +36,7 @@ def create_app() -> FastAPI:
         allow_origins=settings.cors_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "X-CSRF-Token", "X-Requested-With"],
+        allow_headers=["Accept", "Authorization", "Content-Type", "X-CSRF-Token", "X-Requested-With"],
     )
 
     @app.middleware("http")
@@ -55,7 +55,24 @@ def create_app() -> FastAPI:
         code = {401: "unauthorized", 403: "forbidden", 404: "not_found", 405: "method_not_allowed", 429: "rate_limited"}.get(
             exc.status_code, "http_error"
         )
-        return JSONResponse(status_code=exc.status_code, content={"error": {"code": code, "message": str(exc.detail)}})
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"success": False, "message": str(exc.detail), "error": {"code": code, "message": str(exc.detail)}},
+        )
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(request: Request, exc: Exception):
+        # Never leak SQL, stack traces, table names, paths, or secrets (§3/§12/§16).
+        logger = __import__("logging").getLogger("vasoolkaro.api")
+        logger.exception("unhandled error", extra={"request_id": request_id_var.get()})
+        return JSONResponse(
+            status_code=500,
+            content={
+                "success": False,
+                "message": "Internal server error.",
+                "error": {"code": "internal_error", "message": "Internal server error."},
+            },
+        )
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(request: Request, exc: RequestValidationError):
@@ -63,7 +80,11 @@ def create_app() -> FastAPI:
         loc = ".".join(str(part) for part in first.get("loc", []) if part != "body")
         return JSONResponse(
             status_code=422,
-            content={"error": {"code": "invalid_input", "message": f"Invalid request: {loc or 'body'}."}},
+            content={
+                "success": False,
+                "message": f"Invalid request: {loc or 'body'}.",
+                "error": {"code": "invalid_input", "message": f"Invalid request: {loc or 'body'}."},
+            },
         )
 
     app.include_router(auth_router, prefix="/api/v1")
