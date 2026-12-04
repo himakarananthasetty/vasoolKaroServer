@@ -63,3 +63,31 @@ def check_rate_limit(
         raise RateLimited(retry_after_seconds=retry_after)
 
     db.add(RateLimitEvent(action=action, subject_kind=subject_kind, subject_id=subject_id, occurred_at=now))
+
+
+def prune_rate_limit_events(db: Session, *, retention_seconds: int, batch_size: int = 5000, now=None) -> int:
+    """Idempotently delete expired rate-limit events in bounded batches.
+
+    Only removes events older than `now - retention_seconds`; retention must be
+    >= the largest configured rate-limit window so active windows are never
+    affected. `RateLimitEvent` itself already prunes per-action; this is a
+    safe periodic sweep. Caller owns commit. Returns number deleted.
+    """
+    from sqlalchemy import text as _text  # noqa: PLC0415
+
+    now_dt = now or datetime.now(UTC)
+    cutoff = now_dt - timedelta(seconds=retention_seconds)
+    total = 0
+    while True:
+        res = db.execute(
+            _text(
+                "DELETE FROM rate_limit_events WHERE id IN "
+                "(SELECT id FROM rate_limit_events WHERE occurred_at < :cutoff ORDER BY occurred_at LIMIT :n)"
+            ),
+            {"cutoff": cutoff, "n": batch_size},
+        )
+        deleted = int(getattr(res, "rowcount", 0) or 0)
+        total += deleted
+        if deleted < batch_size:
+            break
+    return total

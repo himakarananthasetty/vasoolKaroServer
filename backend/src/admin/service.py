@@ -229,13 +229,29 @@ def list_payouts(
     if date_to is not None:
         stmt = stmt.where(Payout.requested_at <= date_to)
     # REQUESTED records first, then newest (admin-backend-handoff §11).
-    stmt = stmt.order_by((Payout.status == "REQUESTED").desc(), Payout.requested_at.desc())
+    stmt = stmt.order_by((Payout.status == "REQUESTED").desc(), Payout.requested_at.desc(), Payout.id.desc())
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = db.scalars(stmt.offset((page - 1) * page_size).limit(page_size)).all()
+    # Batched owner + entry counts (no N+1).
+    pids = [p.id for p in rows]
+    uids = list({p.user_id for p in rows})
+    owners = {u.id: u for u in db.scalars(select(User).where(User.id.in_(uids))).all()} if uids else {}
+    counts: dict[uuid.UUID, int] = (
+        {
+            row[0]: int(row[1])
+            for row in db.execute(
+                select(PayoutEntry.payout_id, func.count())
+                .where(PayoutEntry.payout_id.in_(pids))
+                .group_by(PayoutEntry.payout_id)
+            ).all()
+        }
+        if pids
+        else {}
+    )
     items = []
     for p in rows:
-        owner = db.get(User, p.user_id)
-        txn_count = db.scalar(select(func.count()).select_from(PayoutEntry).where(PayoutEntry.payout_id == p.id)) or 0
+        owner = owners.get(p.user_id)
+        txn_count = int(counts.get(p.id, 0))
         customer = owner.full_name if owner else None
         items.append(
             {
@@ -251,7 +267,7 @@ def list_payouts(
                 "note": p.note,
                 "requested_at": p.requested_at,
                 "settled_at": p.settled_at,
-                "transaction_count": int(txn_count),
+                "transaction_count": txn_count,
                 # admin-backend-handoff §11 shape
                 "customer": customer or "",
                 "amountCents": int(p.amount_cents),
@@ -410,6 +426,27 @@ def _customer_stats(db: Session, user_id: uuid.UUID) -> dict[str, Any]:
     }
 
 
+def _balances_for_users(db: Session, user_ids: list[uuid.UUID]) -> dict[uuid.UUID, int]:
+    """Available balance per user (one query, not N+1): sum unlinked + ... per wallet.service."""
+    if not user_ids:
+        return {}
+    rows = db.execute(
+        text(
+            """
+            SELECT l.user_id,
+              COALESCE(SUM(CASE WHEN pe.ledger_id IS NULL THEN l.amount_cents ELSE 0 END), 0) AS available
+            FROM wallet_ledger l
+            LEFT JOIN payout_entries pe ON pe.ledger_id = l.id
+            LEFT JOIN payouts p ON p.id = pe.payout_id
+            WHERE l.user_id = ANY(:ids)
+            GROUP BY l.user_id
+            """
+        ),
+        {"ids": [str(u) for u in user_ids]},
+    ).all()
+    return {row[0]: int(row[1]) for row in rows}
+
+
 def customer_summary(
     db: Session,
     *,
@@ -437,9 +474,53 @@ def customer_summary(
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = db.scalars(stmt.offset((page - 1) * page_size).limit(page_size)).all()
 
+    ids = [u.id for u in rows]
+    # Batched aggregates (no N+1).
+    rrows = (
+        db.execute(
+            select(
+                Receipt.user_id,
+                func.count(Receipt.id),
+                func.coalesce(func.sum(Receipt.total_cents), 0),
+                func.coalesce(func.sum(Receipt.cashback_cents), 0),
+                func.max(Receipt.purchase_date),
+                func.max(Receipt.submitted_at),
+            )
+            .where(Receipt.user_id.in_(ids))
+            .group_by(Receipt.user_id)
+        ).all()
+        if ids
+        else []
+    )
+    receipt_agg = {
+        r[0]: {
+            "receipts": int(r[1] or 0),
+            "spend": int(r[2] or 0),
+            "rec_cashback": int(r[3] or 0),
+            "last_purchase": r[4],
+            "last_active": r[5],
+        }
+        for r in rrows
+    }
+    crow = (
+        db.execute(
+            select(WalletLedger.user_id, func.coalesce(func.sum(WalletLedger.amount_cents), 0))
+            .where(
+                WalletLedger.user_id.in_(ids),
+                WalletLedger.amount_cents > 0,
+                WalletLedger.entry_type == "RECEIPT_CASHBACK",
+            )
+            .group_by(WalletLedger.user_id)
+        ).all()
+        if ids
+        else []
+    )
+    cashback_agg = {r[0]: int(r[1] or 0) for r in crow}
+    balances = _balances_for_users(db, ids)
+
     items = []
     for u in rows:
-        stats = _customer_stats(db, u.id)
+        a = receipt_agg.get(u.id, {"receipts": 0, "spend": 0, "rec_cashback": 0, "last_purchase": None, "last_active": None})
         name = u.full_name or ""
         items.append(
             {
@@ -447,10 +528,10 @@ def customer_summary(
                 "user_id": u.id,
                 "full_name": u.full_name,
                 "email": u.email,
-                "claim_count": stats["receipts"],
-                "spend_cents": stats["spend_cents"],
-                "cashback_cents": stats["receipt_cashback_cents"],
-                "last_purchase_date": None,
+                "claim_count": a["receipts"],
+                "spend_cents": a["spend"],
+                "cashback_cents": a["rec_cashback"],
+                "last_purchase_date": a["last_purchase"],
                 # admin-backend-handoff §7 shape
                 "id": u.id,
                 "initials": _initials(name, fallback=(u.email[:1] or "?").upper()),
@@ -458,23 +539,13 @@ def customer_summary(
                 "phone": u.phone_number or "",
                 "joined": _fmt_day(u.created_at),
                 "status": _user_status(u),
-                "receipts": stats["receipts"],
-                "cashbackCents": stats["cashback_cents"],
-                "balanceCents": stats["balance_cents"],
-                "lastActive": _fmt_dt(stats["last_active"]) or _fmt_dt(u.created_at),
+                "receipts": a["receipts"],
+                "cashbackCents": cashback_agg.get(u.id, 0),
+                "balanceCents": balances.get(u.id, 0),
+                "lastActive": _fmt_dt(a["last_active"]) or _fmt_dt(u.created_at),
                 "tone": _tone_for(str(u.id)),
             }
         )
-    # last_purchase_date for the legacy React contract
-    if items:
-        lp = db.execute(
-            select(Receipt.user_id, func.max(Receipt.purchase_date))
-            .where(Receipt.user_id.in_([i["user_id"] for i in items]))
-            .group_by(Receipt.user_id)
-        ).all()
-        last_purchase = {row[0]: row[1] for row in lp}
-        for item in items:
-            item["last_purchase_date"] = last_purchase.get(item["user_id"])
 
     return {"items": items, "page": page, "page_size": page_size, "total": int(total)}
 
@@ -598,11 +669,14 @@ def retailer_detail(db: Session, retailer_id: uuid.UUID) -> dict:
         .join(Offer, Offer.id == Receipt.offer_id)
         .where(Offer.owner_id == u.id, Receipt.status.in_(["APPROVED", "PAID"]))
     )
-    distinct_customers = db.scalar(
-        select(func.count(func.distinct(Receipt.user_id)))
-        .join(Offer, Offer.id == Receipt.offer_id)
-        .where(Offer.owner_id == u.id, Receipt.status.in_(["APPROVED", "PAID"]))
-    ) or 0
+    distinct_customers = (
+        db.scalar(
+            select(func.count(func.distinct(Receipt.user_id)))
+            .join(Offer, Offer.id == Receipt.offer_id)
+            .where(Offer.owner_id == u.id, Receipt.status.in_(["APPROVED", "PAID"]))
+        )
+        or 0
+    )
     name = u.business_name or u.full_name or u.email
     return {
         "id": u.id,
@@ -693,26 +767,39 @@ def list_retailers(db: Session, *, page: int, page_size: int, search: str | None
                 User.id == _maybe_uuid(search),
             )
         )
-    stmt = stmt.order_by(User.created_at.desc())
+    stmt = stmt.order_by(User.created_at.desc(), User.id.desc())
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = db.scalars(stmt.offset((page - 1) * page_size).limit(page_size)).all()
 
+    ids = [u.id for u in rows]
+    # Batched aggregates (no N+1).
+    offers_count: dict[uuid.UUID | None, int] = (
+        {
+            row[0]: int(row[1])
+            for row in db.execute(
+                select(Offer.owner_id, func.count()).where(Offer.owner_id.in_(ids)).group_by(Offer.owner_id)
+            ).all()
+        }
+        if ids
+        else {}
+    )
+    rec_rows = (
+        db.execute(
+            select(
+                Offer.owner_id, func.coalesce(func.sum(Receipt.cashback_cents), 0), func.count(func.distinct(Receipt.user_id))
+            )
+            .join(Offer, Offer.id == Receipt.offer_id)
+            .where(Offer.owner_id.in_(ids), Receipt.status.in_(["APPROVED", "PAID"]))
+            .group_by(Offer.owner_id)
+        ).all()
+        if ids
+        else []
+    )
+    cashback_agg = {r[0]: int(r[1] or 0) for r in rec_rows}
+    reach_agg = {r[0]: int(r[2] or 0) for r in rec_rows}
+
     items = []
     for u in rows:
-        offers_count = db.scalar(select(func.count()).select_from(Offer).where(Offer.owner_id == u.id)) or 0
-        cashback = db.scalar(
-            select(func.coalesce(func.sum(Receipt.cashback_cents), 0))
-            .join(Offer, Offer.id == Receipt.offer_id)
-            .where(Offer.owner_id == u.id, Receipt.status.in_(["APPROVED", "PAID"]))
-        )
-        distinct_customers = (
-            db.scalar(
-                select(func.count(func.distinct(Receipt.user_id)))
-                .join(Offer, Offer.id == Receipt.offer_id)
-                .where(Offer.owner_id == u.id, Receipt.status.in_(["APPROVED", "PAID"]))
-            )
-            or 0
-        )
         name = u.business_name or u.full_name or u.email
         items.append(
             {
@@ -722,9 +809,9 @@ def list_retailers(db: Session, *, page: int, page_size: int, search: str | None
                 "owner": u.full_name or "",
                 "location": u.address or "",
                 "status": _user_status(u),
-                "offers": int(offers_count),
-                "reach": _reach(int(distinct_customers)),
-                "cashbackCents": int(cashback or 0),
+                "offers": int(offers_count.get(u.id, 0)),
+                "reach": _reach(reach_agg.get(u.id, 0)),
+                "cashbackCents": cashback_agg.get(u.id, 0),
                 "tone": _tone_for(str(u.id)),
                 "email": u.email,
             }
@@ -744,17 +831,27 @@ def list_offers(db: Session, *, page: int, page_size: int, search: str | None = 
         stmt = stmt.where(or_(Offer.title.ilike(like), Offer.merchant_name.ilike(like), Offer.category.ilike(like)))
     rows = db.scalars(stmt.order_by(Offer.ends_at.asc())).all()
 
+    # Batched claims + owner names (no N+1).
+    oids = [o.id for o in rows]
+    claims_map = (
+        {
+            r[0]: int(r[1])
+            for r in db.execute(
+                select(Receipt.offer_id, func.count())
+                .where(Receipt.offer_id.in_(oids), Receipt.status.in_(["APPROVED", "PAID"]))
+                .group_by(Receipt.offer_id)
+            ).all()
+        }
+        if oids
+        else {}
+    )
+    owner_ids = list({o.owner_id for o in rows if o.owner_id is not None})
+    owners = {u.id: u for u in db.scalars(select(User).where(User.id.in_(owner_ids))).all()} if owner_ids else {}
+
     now = datetime.now(UTC)
     items = []
     for o in rows:
-        claims = (
-            db.scalar(
-                select(func.count())
-                .select_from(Receipt)
-                .where(Receipt.offer_id == o.id, Receipt.status.in_(["APPROVED", "PAID"]))
-            )
-            or 0
-        )
+        claims = claims_map.get(o.id, 0)
         if not o.active or o.ends_at <= now:
             ostatus = "expired"
         elif o.starts_at > now:
@@ -763,7 +860,7 @@ def list_offers(db: Session, *, page: int, page_size: int, search: str | None = 
             ostatus = "active"
         retailer_name = o.merchant_name
         if o.owner_id is not None:
-            owner = db.get(User, o.owner_id)
+            owner = owners.get(o.owner_id)
             if owner is not None and owner.business_name:
                 retailer_name = owner.business_name
         item = {
@@ -875,16 +972,19 @@ def decide_review(db: Session, admin: User, receipt_id: uuid.UUID, approve: bool
     if approve:
         # Re-check per-user limit inside the transaction at action time.
         if offer_row is not None:
-            already = db.scalar(
-                select(func.count())
-                .select_from(Receipt)
-                .where(
-                    Receipt.user_id == receipt.user_id,
-                    Receipt.offer_id == receipt.offer_id,
-                    Receipt.id != receipt.id,
-                    Receipt.status.in_(["APPROVED", "PAID", "REVIEWING"]),
+            already = (
+                db.scalar(
+                    select(func.count())
+                    .select_from(Receipt)
+                    .where(
+                        Receipt.user_id == receipt.user_id,
+                        Receipt.offer_id == receipt.offer_id,
+                        Receipt.id != receipt.id,
+                        Receipt.status.in_(["APPROVED", "PAID", "REVIEWING"]),
+                    )
                 )
-            ) or 0
+                or 0
+            )
             if already + 1 > offer_row.per_user_limit:
                 raise ValidationError("Approving would exceed the per-user limit for this offer.")
         receipt.status = "APPROVED"
@@ -1080,33 +1180,23 @@ def dashboard_overview(db: Session) -> dict:
 
     # Activity series: approved receipts per day, last 7 days vs previous 7.
     activity_series = []
-    day = (now - timedelta(days=6)).date()
+    start_d = (now - timedelta(days=6)).date()
+    end_d = now.date()
+    window_start = start_d - timedelta(days=7)
+    rows = db.execute(
+        select(func.date(Receipt.submitted_at).label("d"), func.count())
+        .where(
+            Receipt.status.in_(["APPROVED", "PAID"]),
+            func.date(Receipt.submitted_at) >= window_start,
+            func.date(Receipt.submitted_at) <= end_d,
+        )
+        .group_by(func.date(Receipt.submitted_at))
+    ).all()
+    counts = {r[0]: int(r[1]) for r in rows}
     for i in range(7):
-        d = day + timedelta(days=i)
-        cur = (
-            db.scalar(
-                select(func.count())
-                .select_from(Receipt)
-                .where(
-                    Receipt.status.in_(["APPROVED", "PAID"]),
-                    func.date(Receipt.submitted_at) == d,
-                )
-            )
-            or 0
-        )
+        d = start_d + timedelta(days=i)
         prev_d = d - timedelta(days=7)
-        prev = (
-            db.scalar(
-                select(func.count())
-                .select_from(Receipt)
-                .where(
-                    Receipt.status.in_(["APPROVED", "PAID"]),
-                    func.date(Receipt.submitted_at) == prev_d,
-                )
-            )
-            or 0
-        )
-        activity_series.append({"label": d.strftime("%a"), "value": int(cur), "previousValue": int(prev)})
+        activity_series.append({"label": d.strftime("%a"), "value": counts.get(d, 0), "previousValue": counts.get(prev_d, 0)})
 
     # Cashback goal for the current month (server-computed, never cached).
     month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
@@ -1163,7 +1253,7 @@ def dashboard_overview(db: Session) -> dict:
 
     # Recent activity from immutable audit log, sensitive fields redacted.
     activity_rows = db.scalars(select(AuditLog).order_by(AuditLog.created_at.desc()).limit(10)).all()
-    activities = [_audit_out(db, a) for a in activity_rows]
+    activities = _audit_out_list(db, list(activity_rows))
 
     return {
         "metrics": metrics,
@@ -1196,10 +1286,10 @@ def report_catalog() -> list[dict[str, str]]:
 _SENSITIVE_KEYS = {"password", "password_hash", "token", "token_hash", "secret", "payment_credentials", "raw_body", "upi_id"}
 
 
-def _redact(detail: dict) -> dict:
+def _redact(detail: Any) -> dict:
     if not isinstance(detail, dict):
         return {}
-    return {k: v for k, v in detail.items() if k.lower() not in _SENSITIVE_KEYS}
+    return {k: v for k, v in detail.items() if str(k).lower() not in _SENSITIVE_KEYS}
 
 
 _SCOPE_LABELS = {
@@ -1253,6 +1343,29 @@ def _safe_detail_text(a: AuditLog) -> str:
     return base + (" " + " ".join(parts) if parts else "")
 
 
+def _audit_out_list(db: Session, items: list[AuditLog]) -> list[dict]:
+    """Batch actor lookup (no N+1)."""
+    actor_ids = list({a.actor_user_id for a in items if a.actor_user_id})
+    actors = {u.id: u for u in db.scalars(select(User).where(User.id.in_(actor_ids))).all()} if actor_ids else {}
+    out = []
+    for a in items:
+        actor = actors.get(a.actor_user_id) if a.actor_user_id else None
+        out.append(
+            {
+                "actor": actor.full_name if actor and actor.full_name else (actor.email if actor else "System"),
+                "action": a.action,
+                "actionLabel": _ACTION_LABELS.get(a.action, a.action),
+                "detail": _safe_detail_text(a),
+                "time": _fmt_dt(a.created_at),
+                "scope": _SCOPE_LABELS.get(a.entity_type, a.entity_type),
+                "entity_id": a.entity_id,
+                "actor_kind": a.actor_kind,
+                "detail_json": _redact(a.detail or {}),
+            }
+        )
+    return out
+
+
 def list_audit_logs(db: Session, *, page: int, page_size: int) -> dict:
     total = db.scalar(select(func.count()).select_from(AuditLog)) or 0
     rows = db.scalars(
@@ -1269,7 +1382,7 @@ def list_audit_logs(db: Session, *, page: int, page_size: int) -> dict:
         "eventsThisMonth": int(events_this_month),
         "attributedPercent": attributed_percent,
         "unresolvedAnomalies": 0,
-        "entries": [_audit_out(db, a) for a in rows],
+        "entries": _audit_out_list(db, list(rows)),
         "page": page,
         "page_size": page_size,
         "total": int(total),

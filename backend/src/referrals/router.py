@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from src.auth.dependencies import client_ip, get_current_user
+from src.auth.dependencies import client_ip, csrf_protect, get_current_user
 from src.common.rate_limit import check_rate_limit
 from src.core.db import get_db
 from src.db.models import User
@@ -17,7 +17,7 @@ class RedeemIn(BaseModel):
     code: str = Field(min_length=4, max_length=8)
 
 
-@router.post("/redeem")
+@router.post("/redeem", dependencies=[Depends(csrf_protect)])
 def redeem(
     body: RedeemIn,
     request: Request,

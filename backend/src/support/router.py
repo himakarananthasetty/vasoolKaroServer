@@ -3,7 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
-from src.auth.dependencies import client_ip, get_current_user
+from src.auth.dependencies import client_ip, csrf_protect, get_current_user
 from src.common.rate_limit import check_rate_limit
 from src.core.db import get_db
 from src.db.models import User
@@ -29,7 +29,7 @@ def list_requests(
     }
 
 
-@router.post("", status_code=201)
+@router.post("", status_code=201, dependencies=[Depends(csrf_protect)])
 def create_request(
     body: SupportCreateIn,
     request: Request,

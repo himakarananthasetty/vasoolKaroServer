@@ -17,6 +17,12 @@ from src.db.models import User, UserRole
 
 _bearer = HTTPBearer(auto_error=False)
 
+# Cookie-session transport (additive; Bearer remains supported for existing clients).
+SESSION_COOKIE = "vk_session"
+ACCESS_COOKIE = "vk_access"
+CSRF_COOKIE = "vk_csrf"
+CSRF_HEADER = "x-csrf-token"
+
 
 def _client_ip(request: Request) -> str:
     fwd = request.headers.get("x-forwarded-for")
@@ -29,11 +35,18 @@ def _client_ip(request: Request) -> str:
 
 def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
+    request: Request = None,  # type: ignore[assignment]
     db: Session = Depends(get_db),
 ) -> User:
-    if credentials is None:
+    # Bearer takes priority; otherwise accept a shared server-side session cookie.
+    token: str | None = None
+    if credentials is not None:
+        token = credentials.credentials
+    elif request is not None:
+        token = request.cookies.get(SESSION_COOKIE) or request.cookies.get(ACCESS_COOKIE)
+    if token is None:
         raise Unauthorized()
-    payload = verify_access_token(credentials.credentials)
+    payload = verify_access_token(token)
     user = db.get(User, uuid.UUID(payload["sub"]))
     if user is None or user.deleted_at is not None:
         raise InvalidCredentials()
@@ -61,11 +74,17 @@ def require_roles(*allowed: str):
 
 def get_user_session(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
+    request: Request = None,  # type: ignore[assignment]
     db: Session = Depends(get_db),
 ) -> UserSession:
-    if credentials is None:
+    token: str | None = None
+    if credentials is not None:
+        token = credentials.credentials
+    elif request is not None:
+        token = request.cookies.get(SESSION_COOKIE) or request.cookies.get(ACCESS_COOKIE)
+    if token is None:
         raise Unauthorized()
-    payload = verify_access_token(credentials.credentials)
+    payload = verify_access_token(token)
     session = db.get(UserSession, uuid.UUID(payload.get("sid", "00000000-0000-0000-0000-000000000000")))
     if session is None or session.revoked_at is not None:
         raise Unauthorized()
@@ -74,3 +93,27 @@ def get_user_session(
 
 def client_ip(request: Request) -> str:
     return _client_ip(request)
+
+
+def check_csrf(request: Request | None) -> None:
+    """Double-submit CSRF check for cookie-authenticated mutating requests.
+
+    Bearer-token callers are not CSRF-vulnerable and are exempt. Cookie
+    callers must send X-CSRF-Token matching the readable vk_csrf cookie.
+    """
+    if request is None:
+        return
+    if request.headers.get("authorization", "").lower().startswith("bearer"):
+        return
+    # Unauthenticated (no session cookie): let auth produce 401, don't mask it.
+    has_session = request.cookies.get(SESSION_COOKIE) or request.cookies.get(ACCESS_COOKIE)
+    if not has_session:
+        return
+    cookie_token = request.cookies.get(CSRF_COOKIE)
+    header_token = request.headers.get(CSRF_HEADER)
+    if not cookie_token or not header_token or cookie_token != header_token:
+        raise Forbidden("CSRF token missing or invalid.")
+
+
+def csrf_protect(request: Request) -> None:
+    check_csrf(request)

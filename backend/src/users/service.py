@@ -116,6 +116,18 @@ def deletion_blockers(db: Session, user: User) -> str | None:
 
 
 def delete_account(db: Session, user: User) -> None:
+    # Concurrency-safe single transaction: lock the user row AND serialize
+    # against concurrent claims/payouts on the same account, then re-check
+    # blockers inside the transaction. Router owns commit; any failure rolls back.
+    from sqlalchemy import text as _text  # noqa: PLC0415
+
+    locked = db.scalar(select(User).where(User.id == user.id).with_for_update())
+    if locked is None or locked.deleted_at is not None:
+        raise DeleteBlocked("Account is already deleted.")
+    user = locked
+    # serialize vs submit_receipt / request_payout advisory locks
+    db.execute(_text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"account:{user.id}"})
+    # re-check blockers inside the locked transaction
     blocker = deletion_blockers(db, user)
     if blocker is not None:
         raise DeleteBlocked(blocker)

@@ -109,8 +109,9 @@ def request_payout(db: Session, user: User, body: PayoutCreateIn, *, idempotency
     if open_payout is not None:
         raise PayoutAlreadyRequested()
 
-    # Serialize concurrent payout requests per user (advisory lock).
+    # Serialize concurrent payout requests per user (advisory lock) + account deletion.
     db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"payout:{user.id}"})
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"account:{user.id}"})
 
     # Re-check under the lock.
     open_payout = db.scalar(select(Payout.id).where(Payout.user_id == user.id, Payout.status == "REQUESTED").limit(1))

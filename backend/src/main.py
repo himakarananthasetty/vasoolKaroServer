@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.cors import CORSMiddleware
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from src.admin.router import router as admin_router
 from src.auth.router import router as auth_router
@@ -31,6 +32,8 @@ setup_logging()
 
 def create_app() -> FastAPI:
     app = FastAPI(title=settings.app_name, version="1.0.0")
+    # Trust X-Forwarded-* only from trusted proxies (nginx); run uvicorn with --proxy-headers in prod.
+    app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=set(settings.trusted_proxy_hosts))
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
@@ -44,10 +47,34 @@ def create_app() -> FastAPI:
         request_id_var.set(new_request_id())
         response = await call_next(request)
         response.headers["X-Request-ID"] = request_id_var.get()
+        # Security headers (defence-in-depth; TLS/HSTS normally terminated at the edge).
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+        response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=(), payment=()")
+        response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+        if settings.environment == "production":
+            response.headers.setdefault("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload")
+        if response.headers.get("content-type", "").startswith("application/json"):
+            response.headers.setdefault("Cache-Control", "no-store")
         return response
 
     @app.exception_handler(ApiError)
     async def api_error_handler(request: Request, exc: ApiError):
+        try:
+            from src.core import metrics  # noqa: PLC0415
+
+            if exc.status_code == 401:
+                metrics.inc("auth_failures_total", {"kind": "unauthenticated"})
+            elif exc.status_code == 403:
+                metrics.inc("auth_failures_total", {"kind": "forbidden"})
+            if "CSRF token missing or invalid" in (exc.message or ""):
+                metrics.inc("csrf_failures_total")
+            if exc.code in ("not_requested", "reference_in_use"):
+                metrics.inc("payout_failures_total", {"code": exc.code})
+        except Exception:  # noqa: BLE001
+            pass
         return JSONResponse(status_code=exc.status_code, content=exc.to_payload())
 
     @app.exception_handler(StarletteHTTPException)
@@ -62,9 +89,10 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception):
-        # Never leak SQL, stack traces, table names, paths, or secrets (§3/§12/§16).
+        # Never leak SQL, stack traces, table names, paths, or secrets to the client,
+        # and keep sensitive values out of logs. Log only error type + request id.
         logger = __import__("logging").getLogger("vasoolkaro.api")
-        logger.exception("unhandled error", extra={"request_id": request_id_var.get()})
+        logger.error("unhandled error", extra={"request_id": request_id_var.get(), "error_type": type(exc).__name__})
         return JSONResponse(
             status_code=500,
             content={
@@ -100,6 +128,14 @@ def create_app() -> FastAPI:
     app.include_router(todos_router, prefix="/api/v1")
     app.include_router(admin_router, prefix="/api/v1")
     app.include_router(internal_router, prefix="/api/v1")
+
+    @app.get("/metrics", include_in_schema=False)
+    def metrics_endpoint():
+        from fastapi.responses import PlainTextResponse  # noqa: PLC0415
+
+        from src.core.metrics import prometheus_text  # noqa: PLC0415
+
+        return PlainTextResponse(prometheus_text())
 
     @app.get("/healthz", include_in_schema=False)
     def healthz():

@@ -10,8 +10,12 @@ settings = get_settings()
 engine = create_engine(
     settings.database_url,
     pool_pre_ping=True,
+    pool_size=settings.db_pool_size,
+    max_overflow=settings.db_max_overflow,
+    pool_timeout=settings.db_pool_timeout_seconds,
+    pool_recycle=settings.db_pool_recycle_seconds,
     future=True,
-    connect_args={"prepare_threshold": None},  # PGlite wire server: no named prepares
+    connect_args={"prepare_threshold": None, "connect_timeout": settings.db_connect_timeout_seconds},
 )
 
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, future=True)

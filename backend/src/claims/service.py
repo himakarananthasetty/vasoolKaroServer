@@ -118,6 +118,9 @@ def submit_receipt(db: Session, user: User, body: ReceiptSubmitIn) -> Receipt:
         _notify(db, user, receipt)
         return receipt
 
+    # serialize against concurrent account deletion on the same user
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"account:{user.id}"})
+
     # 1. rate limit (12 / user / rolling hour) — checked within the TX
     try:
         check_rate_limit(

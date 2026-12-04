@@ -6,7 +6,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from src.auth.dependencies import require_roles  # load core.db/psycopg before crypto
+from src.auth.dependencies import csrf_protect, require_roles  # load core.db/psycopg before crypto
 from src.admin import service
 from src.admin.schemas import AdminCustomerCreateIn, AdminRetailerCreateIn, SystemSettingPatchIn
 from src.admin.service import CancelPayoutIn, CompletePayoutIn, ReverseReceiptIn, SupportStatusIn
@@ -66,7 +66,7 @@ def list_system_settings(
     return ok({"items": service.list_system_settings(db)}, message="Settings fetched successfully")
 
 
-@router.patch("/super-admin/system/settings/{key}")
+@router.patch("/super-admin/system/settings/{key}", dependencies=[Depends(csrf_protect)])
 def patch_system_setting(
     key: str,
     body: SystemSettingPatchIn,
@@ -108,7 +108,7 @@ def retailer_detail(
     return ok(service.retailer_detail(db, retailer_id), message="Retailer fetched successfully")
 
 
-@router.post("/admin/retailers", status_code=201)
+@router.post("/admin/retailers", status_code=201, dependencies=[Depends(csrf_protect)])
 def create_retailer(
     body: AdminRetailerCreateIn,
     user: User = _super,
@@ -178,7 +178,7 @@ def payout_transactions(
     return {"items": service.payout_transactions(db, payout_id)}
 
 
-@router.post("/admin/payouts/{payout_id}/complete")
+@router.post("/admin/payouts/{payout_id}/complete", dependencies=[Depends(csrf_protect)])
 def complete_payout(
     payout_id: uuid.UUID,
     body: CompletePayoutIn,
@@ -193,7 +193,7 @@ def complete_payout(
     return PayoutOut.model_validate(payout)
 
 
-@router.post("/admin/payouts/{payout_id}/cancel")
+@router.post("/admin/payouts/{payout_id}/cancel", dependencies=[Depends(csrf_protect)])
 def cancel_payout(
     payout_id: uuid.UUID,
     body: CancelPayoutIn,
@@ -226,7 +226,7 @@ def customers(
     )
 
 
-@router.post("/admin/customers", status_code=201)
+@router.post("/admin/customers", status_code=201, dependencies=[Depends(csrf_protect)])
 def create_customer(
     body: AdminCustomerCreateIn,
     user: User = _super,
@@ -298,7 +298,7 @@ def list_review_queue(
     return {"items": result["items"], "page": page, "page_size": page_size, "total": result["total"]}
 
 
-@router.post("/admin/receipts/{receipt_id}/review")
+@router.post("/admin/receipts/{receipt_id}/review", dependencies=[Depends(csrf_protect)])
 def decide_receipt_review(
     receipt_id: uuid.UUID,
     body: service.ReviewDecisionIn,
@@ -310,7 +310,7 @@ def decide_receipt_review(
     return {"id": receipt.id, "status": receipt.status, "rejection_reason": receipt.rejection_reason}
 
 
-@router.post("/admin/receipts/{receipt_id}/reverse")
+@router.post("/admin/receipts/{receipt_id}/reverse", dependencies=[Depends(csrf_protect)])
 def reverse_receipt(
     receipt_id: uuid.UUID,
     body: ReverseReceiptIn,
@@ -322,7 +322,7 @@ def reverse_receipt(
     return {"id": receipt.id, "status": receipt.status, "rejection_reason": receipt.rejection_reason}
 
 
-@router.patch("/admin/support-requests/{request_id}")
+@router.patch("/admin/support-requests/{request_id}", dependencies=[Depends(csrf_protect)])
 def support_status(
     request_id: uuid.UUID,
     body: SupportStatusIn,

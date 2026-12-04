@@ -40,7 +40,7 @@ class TodoOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
-def list_todos(db: Session, user: User, *, month: str | None) -> dict:
+def list_todos(db: Session, user: User, *, month: str | None, page: int = 1, page_size: int = 50) -> dict:
     if month:
         try:
             year, mon = (int(x) for x in month.split("-"))
@@ -55,8 +55,11 @@ def list_todos(db: Session, user: User, *, month: str | None) -> dict:
         )
     else:
         stmt = select(Todo).where(Todo.user_id == user.id).order_by(Todo.created_at.asc())
-    rows = db.scalars(stmt).all()
-    return {"items": rows}
+    from sqlalchemy import func as _func  # noqa: PLC0415
+
+    total = db.scalar(select(_func.count()).select_from(stmt.subquery())) or 0
+    rows = db.scalars(stmt.offset((page - 1) * page_size).limit(page_size)).all()
+    return {"items": rows, "total": int(total)}
 
 
 def create_todo(db: Session, user: User, body: TodoCreateIn) -> Todo:

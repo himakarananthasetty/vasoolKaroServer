@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src.auth.dependencies import get_current_user
+from src.auth.dependencies import csrf_protect, get_current_user
 from src.common.rate_limit import check_rate_limit
 from src.core.config import get_settings
 from src.core.db import get_db
@@ -31,7 +31,7 @@ def get_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)
     return profile
 
 
-@router.patch("/me", response_model=ProfileOut)
+@router.patch("/me", response_model=ProfileOut, dependencies=[Depends(csrf_protect)])
 def update_me(
     body: ProfileUpdateIn,
     user: User = Depends(get_current_user),
@@ -39,22 +39,28 @@ def update_me(
 ):
     updated = service.update_profile(db, user, **body.model_dump(exclude_unset=True))
     db.commit()
-    return updated
+    # Refresh + attach roles like GET /me so output is consistent (never nulls).
+    roles = db.scalars(select(UserRole.role).where(UserRole.user_id == updated.id)).all()
+    admin_level = "super_admin" if "super_admin" in roles else ("admin" if "admin" in roles else None)
+    profile = ProfileOut.model_validate(updated)
+    profile.role = admin_level or (roles[0] if roles else updated.account_type)
+    profile.admin_level = admin_level
+    return profile
 
 
-@router.post("/me/deactivate", status_code=204)
+@router.post("/me/deactivate", status_code=204, dependencies=[Depends(csrf_protect)])
 def deactivate_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     service.deactivate(db, user)
     db.commit()
 
 
-@router.post("/me/reactivate", status_code=204)
+@router.post("/me/reactivate", status_code=204, dependencies=[Depends(csrf_protect)])
 def reactivate_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     service.reactivate(db, user)
     db.commit()
 
 
-@router.post("/me/delete")
+@router.post("/me/delete", dependencies=[Depends(csrf_protect)])
 def delete_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     service.delete_account(db, user)
     db.commit()
@@ -69,13 +75,13 @@ def get_avatar(user: User = Depends(get_current_user)):
     return FileResponse(user.avatar_path, media_type=media_type or "application/octet-stream")
 
 
-@router.delete("/me/avatar", status_code=204)
+@router.delete("/me/avatar", status_code=204, dependencies=[Depends(csrf_protect)])
 def remove_avatar(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     service.delete_avatar(db, user)
     db.commit()
 
 
-@router.put("/me/avatar", response_model=ProfileOut)
+@router.put("/me/avatar", response_model=ProfileOut, dependencies=[Depends(csrf_protect)])
 def upload_avatar(
     avatar: UploadFile = File(...),
     user: User = Depends(get_current_user),

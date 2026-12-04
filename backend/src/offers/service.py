@@ -190,9 +190,12 @@ def update_offer(db: Session, owner: User, offer_id: uuid.UUID, body: OfferUpdat
         if data["ends_at"] <= offer.starts_at:
             raise ValidationError("ends_at must be after starts_at.")
         offer.ends_at = data["ends_at"]
-    for field in ("title", "description", "merchant_address", "active"):
+    for field in ("title", "description", "active"):
         if field in data and data[field] is not None:
             setattr(offer, field, data[field])
+    if "merchant_address" in data:
+        # explicit null/empty clears the address
+        setattr(offer, "merchant_address", data["merchant_address"] or None)
     db.flush()
     return offer
 
@@ -264,11 +267,7 @@ def activate_offer(db: Session, user: User, offer_id: uuid.UUID) -> OfferActivat
 
 
 def list_offer_activations(db: Session, user: User, *, page: int, page_size: int) -> dict:
-    stmt = (
-        select(OfferActivation)
-        .where(OfferActivation.user_id == user.id)
-        .order_by(OfferActivation.created_at.desc())
-    )
+    stmt = select(OfferActivation).where(OfferActivation.user_id == user.id).order_by(OfferActivation.created_at.desc())
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = db.scalars(stmt.offset((page - 1) * page_size).limit(page_size)).all()
     return {

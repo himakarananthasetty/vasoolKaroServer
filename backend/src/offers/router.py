@@ -5,7 +5,7 @@ import uuid
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from src.auth.dependencies import get_current_user, require_roles
+from src.auth.dependencies import csrf_protect, get_current_user, require_roles
 from src.core.db import get_db
 from src.db.models import User
 from src.offers import service
@@ -48,7 +48,7 @@ def get_offer(
     return service.OfferOut.model_validate(offer)
 
 
-@router.post("/offers/{offer_id}/activate", status_code=200)
+@router.post("/offers/{offer_id}/activate", status_code=200, dependencies=[Depends(csrf_protect)])
 def activate_offer(
     offer_id: uuid.UUID,
     user: User = Depends(get_current_user),

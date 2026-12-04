@@ -12,10 +12,18 @@ class Settings(BaseSettings):
 
     # Database
     database_url: str = "postgresql+psycopg://vasoolkaro:vasoolkaro@localhost:5432/vasoolkaro"
+    db_pool_size: int = 10
+    db_max_overflow: int = 10
+    db_pool_timeout_seconds: int = 30
+    db_pool_recycle_seconds: int = 1800
+    db_connect_timeout_seconds: int = 10
 
     # Auth
     jwt_secret: str = "dev-secret-change-me"
     jwt_algorithm: str = "HS256"
+    jwt_issuer: str = "vasoolkaro"
+    jwt_audience: str = "vasoolkaro-api"
+    jwt_secret_previous: str | None = None  # previous key for kid-based rotation
     access_token_ttl_seconds: int = 900
     refresh_token_ttl_seconds: int = 60 * 60 * 24 * 30
     password_reset_ttl_seconds: int = 3600
@@ -36,11 +44,15 @@ class Settings(BaseSettings):
     receipt_submit_rate_limit: int = 12
     receipt_review_threshold_cents: int = 500_000
     receipt_submit_window_seconds: int = 3600
+    rate_limit_retention_seconds: int = 86_400 * 7  # sweep events older than this; >= largest window
     login_rate_limit: int = 10
     login_window_seconds: int = 900
     referral_invite_cap: int = 20
     referral_bonus_cents: int = 500
     payout_minimum_cents: int = 500
+
+    # Trusted reverse proxies for X-Forwarded-* (ProxyHeadersMiddleware); never '*' in production.
+    trusted_proxy_hosts: list[str] = ["127.0.0.1", "::1"]
 
     # CORS
     cors_origins: list[str] = [

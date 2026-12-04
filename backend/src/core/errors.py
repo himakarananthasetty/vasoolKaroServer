@@ -18,9 +18,9 @@ class ApiError(Exception):
 
     def to_payload(self) -> dict:
         # admin-backend-handoff §3 error envelope; keep `error` for existing clients.
-        payload = {"success": False, "message": self.message, "error": {"code": self.code, "message": self.message}}
-        payload["error"].update(self.extra)  # type: ignore[arg-type]
-        return payload
+        error: dict = {"code": self.code, "message": self.message}
+        error.update(self.extra)
+        return {"success": False, "message": self.message, "error": error}
 
 
 class ValidationError(ApiError):

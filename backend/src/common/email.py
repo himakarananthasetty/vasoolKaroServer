@@ -14,9 +14,8 @@ def send_recovery_email(email: str, raw_token: str | None) -> None:
     if raw_token is None:
         return
     if not settings.email_smtp_url:
-        # Dev/test adapter: never expose the token through the API; log for local
-        # testing convenience only.
-        logger.info("password recovery requested for %s; dev token: %s", email, raw_token)
+        # Dev/test adapter: never expose the token through the API or logs.
+        logger.info("password recovery requested for %s (no SMTP configured; token not logged)", email)
         return
     # Production SMTP adapter (clean interface; configure EMAIL_SMTP_URL).
     import smtplib  # noqa: PLC0415

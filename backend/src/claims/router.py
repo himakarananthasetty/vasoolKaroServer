@@ -5,7 +5,7 @@ import uuid
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from src.auth.dependencies import get_current_user
+from src.auth.dependencies import csrf_protect, get_current_user
 from src.claims import service
 from src.claims.service import ReceiptOut, ReceiptSubmitIn
 from src.core.db import get_db
@@ -14,7 +14,7 @@ from src.db.models import User
 router = APIRouter(prefix="/claims", tags=["claims"])
 
 
-@router.post("/receipts", response_model=ReceiptOut, status_code=201)
+@router.post("/receipts", response_model=ReceiptOut, status_code=201, dependencies=[Depends(csrf_protect)])
 def submit_receipt(
     body: ReceiptSubmitIn,
     user: User = Depends(get_current_user),

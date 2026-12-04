@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.auth.dependencies import get_current_user
+from src.auth.dependencies import csrf_protect, get_current_user
 from src.core.db import get_db
-from src.core.errors import NotFound
+from src.core.errors import NotFound, ValidationError
 from src.db.models import Offer, SavedOffer, User
 
 router = APIRouter(prefix="/saved-offers", tags=["saved-offers"])
@@ -22,8 +23,17 @@ class SavedOfferIn(BaseModel):
 
 
 @router.get("")
-def list_saved(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    rows = db.scalars(select(SavedOffer).where(SavedOffer.user_id == user.id).order_by(SavedOffer.created_at.desc())).all()
+def list_saved(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    from sqlalchemy import func as _func  # noqa: PLC0415
+
+    base = select(SavedOffer).where(SavedOffer.user_id == user.id).order_by(SavedOffer.created_at.desc())
+    total = db.scalar(select(_func.count()).select_from(base.subquery())) or 0
+    rows = db.scalars(base.offset((page - 1) * page_size).limit(page_size)).all()
     items = []
     for row in rows:
         offer = db.get(Offer, row.offer_id)
@@ -50,10 +60,10 @@ def list_saved(user: User = Depends(get_current_user), db: Session = Depends(get
                 else None,
             }
         )
-    return {"items": items}
+    return {"items": items, "page": page, "page_size": page_size, "total": int(total)}
 
 
-@router.post("", status_code=201)
+@router.post("", status_code=201, dependencies=[Depends(csrf_protect)])
 def save_offer(
     body: SavedOfferIn,
     user: User = Depends(get_current_user),
@@ -62,14 +72,21 @@ def save_offer(
     offer = db.get(Offer, body.offer_id)
     if offer is None:
         raise NotFound()
+    from src.offers.service import _available  # noqa: PLC0415
+
+    if not _available(offer):
+        raise ValidationError("Offer is not currently available.")
     existing = db.scalar(select(SavedOffer).where(SavedOffer.user_id == user.id, SavedOffer.offer_id == body.offer_id))
     if existing is None:
         db.add(SavedOffer(user_id=user.id, offer_id=body.offer_id))
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()  # concurrent save; idempotent
     return {"ok": True}
 
 
-@router.delete("/{offer_id}", status_code=204)
+@router.delete("/{offer_id}", status_code=204, dependencies=[Depends(csrf_protect)])
 def unsave_offer(
     offer_id: uuid.UUID,
     user: User = Depends(get_current_user),

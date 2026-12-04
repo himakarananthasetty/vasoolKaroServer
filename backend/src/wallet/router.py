@@ -5,7 +5,7 @@ import uuid
 from fastapi import APIRouter, Depends, Header, Query
 from sqlalchemy.orm import Session
 
-from src.auth.dependencies import get_current_user
+from src.auth.dependencies import csrf_protect, get_current_user
 from src.core.db import get_db
 from src.db.models import User
 from src.wallet import service
@@ -35,7 +35,7 @@ def ledger(
     }
 
 
-@router.post("/payouts", response_model=service.PayoutOut, status_code=201)
+@router.post("/payouts", response_model=service.PayoutOut, status_code=201, dependencies=[Depends(csrf_protect)])
 def request_payout(
     body: PayoutCreateIn,
     idempotency_key: str = Header(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9._-]+$"),

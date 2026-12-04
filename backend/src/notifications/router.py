@@ -3,7 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
-from src.auth.dependencies import client_ip, get_current_user
+from src.auth.dependencies import client_ip, csrf_protect, get_current_user
 from src.common.rate_limit import check_rate_limit
 from src.core.db import get_db
 from src.core.errors import ValidationError
@@ -31,7 +31,7 @@ def list_notifications(
     }
 
 
-@router.patch("/notifications/read")
+@router.patch("/notifications/read", dependencies=[Depends(csrf_protect)])
 def mark_read(
     body: MarkReadIn,
     user: User = Depends(get_current_user),
@@ -42,7 +42,7 @@ def mark_read(
     return {"updated": updated}
 
 
-@router.post("/push/subscriptions", status_code=204)
+@router.post("/push/subscriptions", status_code=204, dependencies=[Depends(csrf_protect)])
 def register_push(
     body: PushSubscriptionIn,
     request: Request,
@@ -61,7 +61,7 @@ def register_push(
     db.commit()
 
 
-@router.delete("/push/subscriptions", status_code=204)
+@router.delete("/push/subscriptions", status_code=204, dependencies=[Depends(csrf_protect)])
 def delete_push(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -69,7 +69,7 @@ def delete_push(
     raise ValidationError("Endpoint path is required: use the endpoint query parameter.")
 
 
-@router.delete("/push/subscriptions/{endpoint:path}", status_code=204)
+@router.delete("/push/subscriptions/{endpoint:path}", status_code=204, dependencies=[Depends(csrf_protect)])
 def delete_push_by_endpoint(
     endpoint: str,
     user: User = Depends(get_current_user),
