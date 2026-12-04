@@ -21,7 +21,9 @@ _bearer = HTTPBearer(auto_error=False)
 def _client_ip(request: Request) -> str:
     fwd = request.headers.get("x-forwarded-for")
     if fwd:
-        return fwd.split(",")[0].strip()
+        # Trust only the last hop appended by a trusted reverse proxy, not a
+        # client-supplied first entry (anti-spoofing for IP rate limits).
+        return fwd.split(",")[-1].strip()
     return request.client.host if request.client else "0.0.0.0"
 
 

@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src.core.errors import NotFound, ValidationError
@@ -247,7 +248,18 @@ def activate_offer(db: Session, user: User, offer_id: uuid.UUID) -> OfferActivat
         return existing  # idempotent; never create a second activation
     activation = OfferActivation(user_id=user.id, offer_id=offer_id)
     db.add(activation)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        # Concurrent activation won the unique race; idempotent replay.
+        db.rollback()
+        db.begin()
+        existing = db.scalar(
+            select(OfferActivation).where(OfferActivation.user_id == user.id, OfferActivation.offer_id == offer_id)
+        )
+        if existing is not None:
+            return existing
+        raise
     return activation
 
 

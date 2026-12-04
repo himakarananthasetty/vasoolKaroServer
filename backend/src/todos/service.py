@@ -44,10 +44,10 @@ def list_todos(db: Session, user: User, *, month: str | None) -> dict:
     if month:
         try:
             year, mon = (int(x) for x in month.split("-"))
+            start = date(year, mon, 1)
+            next_month = date(year + (mon == 12), 1 if mon == 12 else mon + 1, 1)
         except ValueError as exc:
-            raise ValidationError("month must be in YYYY-MM format.") from exc
-        start = date(year, mon, 1)
-        next_month = date(year + (mon == 12), 1 if mon == 12 else mon + 1, 1)
+            raise ValidationError("month must be a valid YYYY-MM.") from exc
         stmt = (
             select(Todo)
             .where(Todo.user_id == user.id, Todo.due_on >= start, Todo.due_on < next_month)

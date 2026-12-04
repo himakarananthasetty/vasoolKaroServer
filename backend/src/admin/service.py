@@ -873,6 +873,20 @@ def decide_review(db: Session, admin: User, receipt_id: uuid.UUID, approve: bool
     offer_row = db.get(Offer, receipt.offer_id) if receipt.offer_id else None
     now = datetime.now(UTC)
     if approve:
+        # Re-check per-user limit inside the transaction at action time.
+        if offer_row is not None:
+            already = db.scalar(
+                select(func.count())
+                .select_from(Receipt)
+                .where(
+                    Receipt.user_id == receipt.user_id,
+                    Receipt.offer_id == receipt.offer_id,
+                    Receipt.id != receipt.id,
+                    Receipt.status.in_(["APPROVED", "PAID", "REVIEWING"]),
+                )
+            ) or 0
+            if already + 1 > offer_row.per_user_limit:
+                raise ValidationError("Approving would exceed the per-user limit for this offer.")
         receipt.status = "APPROVED"
         receipt.decided_at = now
         db.add(

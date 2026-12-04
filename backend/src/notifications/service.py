@@ -73,7 +73,11 @@ def register_push(db: Session, user: User, body: PushSubscriptionIn) -> None:
         raise ValidationError("endpoint must be HTTPS")
     existing = db.scalar(select(PushSubscription).where(PushSubscription.endpoint == body.endpoint))
     if existing is not None:
-        existing.user_id = user.id
+        # Never reassign a push endpoint owned by another user (notification hijack / DoS).
+        from src.core.errors import Forbidden  # noqa: PLC0415
+
+        if existing.user_id != user.id:
+            raise Forbidden("Push endpoint is registered to another account.")
         existing.p256dh = body.p256dh
         existing.auth_key = body.auth_key
     else:

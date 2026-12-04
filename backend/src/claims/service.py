@@ -163,7 +163,7 @@ def submit_receipt(db: Session, user: User, body: ReceiptSubmitIn) -> Receipt:
             .where(
                 Receipt.user_id == user.id,
                 Receipt.offer_id == offer.id,
-                Receipt.status.in_(["APPROVED", "PAID"]),
+                Receipt.status.in_(["APPROVED", "PAID", "REVIEWING"]),
             )
         )
         or 0
