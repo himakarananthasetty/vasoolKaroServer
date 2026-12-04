@@ -4,7 +4,7 @@ import uuid
 from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -244,6 +244,7 @@ def activate_offer(db: Session, user: User, offer_id: uuid.UUID) -> OfferActivat
         raise NotFound()
     if not _available(offer):
         raise ValidationError("Offer is not currently available.")
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"account:{user.id}"})  # serialize vs account deletion
     existing = db.scalar(
         select(OfferActivation).where(OfferActivation.user_id == user.id, OfferActivation.offer_id == offer_id)
     )

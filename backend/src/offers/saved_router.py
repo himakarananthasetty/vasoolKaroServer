@@ -76,6 +76,11 @@ def save_offer(
 
     if not _available(offer):
         raise ValidationError("Offer is not currently available.")
+    from sqlalchemy import text as _text  # noqa: PLC0415
+
+    db.execute(
+        _text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"account:{user.id}"}
+    )  # serialize vs account deletion
     existing = db.scalar(select(SavedOffer).where(SavedOffer.user_id == user.id, SavedOffer.offer_id == body.offer_id))
     if existing is None:
         db.add(SavedOffer(user_id=user.id, offer_id=body.offer_id))

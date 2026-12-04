@@ -258,7 +258,13 @@ def test_csrf_and_cookie_session(client, shopper, offer):
     r = client.post(
         "/api/v1/claims/receipts",
         headers=shopper["headers"],
-        json={"offer_id": offer["id"], "merchant_name": "Test Stores", "purchase_date": "2026-11-10", "total_cents": 30000, "receipt_number": _rn("CSRF")},
+        json={
+            "offer_id": offer["id"],
+            "merchant_name": "Test Stores",
+            "purchase_date": "2026-11-10",
+            "total_cents": 30000,
+            "receipt_number": _rn("CSRF"),
+        },
     )
     assert r.status_code == 201
 
@@ -273,14 +279,26 @@ def test_csrf_and_cookie_session(client, shopper, offer):
     assert csrf_cookie
     bad = client.post(
         "/api/v1/claims/receipts",
-        json={"offer_id": offer["id"], "merchant_name": "Test Stores", "purchase_date": "2026-11-10", "total_cents": 30000, "receipt_number": _rn("X")},
+        json={
+            "offer_id": offer["id"],
+            "merchant_name": "Test Stores",
+            "purchase_date": "2026-11-10",
+            "total_cents": 30000,
+            "receipt_number": _rn("X"),
+        },
     )
     assert bad.status_code == 403
     # with matching X-CSRF-Token header -> allowed
     ok = client.post(
         "/api/v1/claims/receipts",
         headers={"X-CSRF-Token": csrf_cookie},
-        json={"offer_id": offer["id"], "merchant_name": "Test Stores", "purchase_date": "2026-11-10", "total_cents": 30000, "receipt_number": _rn("Y")},
+        json={
+            "offer_id": offer["id"],
+            "merchant_name": "Test Stores",
+            "purchase_date": "2026-11-10",
+            "total_cents": 30000,
+            "receipt_number": _rn("Y"),
+        },
     )
     assert ok.status_code in (201, 400, 403, 429)  # authorized; not blocked by CSRF
 
@@ -293,7 +311,13 @@ def test_wallet_ledger_is_immutable_db(client, shopper, offer):
     client.post(
         "/api/v1/claims/receipts",
         headers=shopper["headers"],
-        json={"offer_id": offer["id"], "merchant_name": "Test Stores", "purchase_date": "2026-11-10", "total_cents": 30000, "receipt_number": _rn("IMM")},
+        json={
+            "offer_id": offer["id"],
+            "merchant_name": "Test Stores",
+            "purchase_date": "2026-11-10",
+            "total_cents": 30000,
+            "receipt_number": _rn("IMM"),
+        },
     )
     with SessionLocal() as db:
         # create a row via a real claim path already happened; try to mutate
@@ -340,7 +364,14 @@ def test_prune_rate_limit_events_retention(client):
 def test_admin_pagination_boundaries(client):
     admin = _mk_admin(client)
     h = admin["headers"]
-    for ep in ("/api/v1/admin/customers", "/api/v1/admin/payouts", "/api/v1/admin/retailers", "/api/v1/admin/offers", "/api/v1/admin/receipts", "/api/v1/admin/audit-logs"):
+    for ep in (
+        "/api/v1/admin/customers",
+        "/api/v1/admin/payouts",
+        "/api/v1/admin/retailers",
+        "/api/v1/admin/offers",
+        "/api/v1/admin/receipts",
+        "/api/v1/admin/audit-logs",
+    ):
         assert client.get(ep, headers=h, params={"page_size": 0}).status_code == 422, ep
         assert client.get(ep, headers=h, params={"page_size": -1}).status_code == 422, ep
         assert client.get(ep, headers=h, params={"page_size": 10000}).status_code == 422, ep
@@ -356,7 +387,10 @@ def test_account_deletion_idempotent_and_locked(client):
     from src.users.service import delete_account
 
     email = f"del-{uuid.uuid4().hex[:8]}@test.vasoolkaro"
-    r = client.post("/api/v1/auth/signup", json={"email": email, "password": "Str0ng!pass9", "full_name": "X", "date_of_birth": "1995-06-15"})
+    r = client.post(
+        "/api/v1/auth/signup",
+        json={"email": email, "password": "Str0ng!pass9", "full_name": "X", "date_of_birth": "1995-06-15"},
+    )
     uid = r.json()["user"]["id"]
     with SessionLocal() as db:
         u = db.get(User, uid)
@@ -369,3 +403,57 @@ def test_account_deletion_idempotent_and_locked(client):
             raise AssertionError("expected DeleteBlocked")
         except DeleteBlocked:
             db.rollback()
+
+
+def test_admin_customers_no_nplus1(client, shopper, offer):
+    admin = _mk_admin(client)
+    # generate a receipt + ledger
+    client.post(
+        "/api/v1/claims/receipts",
+        headers=shopper["headers"],
+        json={
+            "offer_id": offer["id"],
+            "merchant_name": "Test Stores",
+            "purchase_date": "2026-11-10",
+            "total_cents": 30000,
+            "receipt_number": _rn("QC"),
+        },
+    )
+    from sqlalchemy import event
+
+    from src.core.db import engine
+
+    count = {"n": 0}
+
+    def listener(*args, **kwargs):
+        count["n"] += 1
+
+    event.listen(engine, "before_cursor_execute", listener)
+    try:
+        r = client.get("/api/v1/admin/customers", headers=admin["headers"], params={"page_size": 20})
+        assert r.status_code == 200
+    finally:
+        event.remove(engine, "before_cursor_execute", listener)
+    # Bounded query count independent of number of customers on the page.
+    assert count["n"] <= 12, count["n"]
+
+
+def test_admin_totals_across_pages(client):
+    admin = _mk_admin(client)
+    # seed 3 extra shoppers
+    for i in range(3):
+        client.post(
+            "/api/v1/auth/signup",
+            json={
+                "email": f"pg-{uuid.uuid4().hex[:8]}@e.com",
+                "password": "Str0ng!pass9",
+                "full_name": f"P{i}",
+                "date_of_birth": "1995-06-15",
+            },
+        )
+    h = admin["headers"]
+    p1 = client.get("/api/v1/admin/customers", headers=h, params={"page": 1, "page_size": 1}).json()
+    p2 = client.get("/api/v1/admin/customers", headers=h, params={"page": 2, "page_size": 1}).json()
+    assert p1["total"] == p2["total"] and p1["total"] >= 3  # total = full filtered set, not page size
+    assert len(p1["items"]) == 1 and len(p2["items"]) == 1
+    assert p1["items"][0]["id"] != p2["items"][0]["id"]  # deterministic ordering

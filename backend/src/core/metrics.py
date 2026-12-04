@@ -6,17 +6,23 @@ or push to an external collector. No secrets/PII are recorded.
 
 from __future__ import annotations
 
+import os
 from collections import defaultdict
 from threading import Lock
 
 _lock = Lock()
 _counters: dict[str, int] = defaultdict(int)
 
+# Per-worker label so a multi-worker deployment scraping EVERY worker can sum
+# correctly and never double-count. No PII/financial data.
+WORKER_ID = os.environ.get("WORKER_ID") or f"pid-{os.getpid()}"
+
 
 def inc(name: str, labels: dict | None = None, n: int = 1) -> None:
     key = name
-    if labels:
-        key = name + "{" + ",".join(f'{k}="{v}"' for k, v in sorted(labels.items())) + "}"
+    labels = dict(labels or {})
+    labels["worker"] = WORKER_ID
+    key = name + "{" + ",".join(f'{k}="{v}"' for k, v in sorted(labels.items())) + "}"
     with _lock:
         _counters[key] += n
 

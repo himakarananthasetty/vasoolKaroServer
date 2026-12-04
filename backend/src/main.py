@@ -33,7 +33,7 @@ setup_logging()
 def create_app() -> FastAPI:
     app = FastAPI(title=settings.app_name, version="1.0.0")
     # Trust X-Forwarded-* only from trusted proxies (nginx); run uvicorn with --proxy-headers in prod.
-    app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=set(settings.trusted_proxy_hosts))
+    app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=list(settings.trusted_proxy_hosts))
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,

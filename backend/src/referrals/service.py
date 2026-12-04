@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -50,6 +50,10 @@ def redeem(db: Session, user: User, code: str) -> int:
     )
     if existing_pair is not None:
         raise MutualReferral()
+
+    # serialize per-account vs account deletion / concurrent redeem
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"account:{user.id}"})
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"account:{inviter.id}"})
 
     # Invite cap: how many invites the inviter has sent (INVITE_SENT bonuses).
     sent_by_inviter = (

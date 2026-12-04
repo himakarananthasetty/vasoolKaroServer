@@ -890,7 +890,7 @@ def list_offers(db: Session, *, page: int, page_size: int, search: str | None = 
 
 def review_queue(db: Session, status: str) -> list[dict]:
     rows = db.scalars(select(Receipt).where(Receipt.status == status).order_by(Receipt.submitted_at.asc()).limit(200)).all()
-    return [_receipt_out(db, r) for r in rows]
+    return _receipt_out_list(db, list(rows))
 
 
 def list_receipts(
@@ -922,17 +922,36 @@ def list_receipts(
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = db.scalars(stmt.order_by(Receipt.submitted_at.desc()).offset((page - 1) * page_size).limit(page_size)).all()
     return {
-        "items": [_receipt_out(db, r) for r in rows],
+        "items": _receipt_out_list(db, list(rows)),
         "page": page,
         "page_size": page_size,
         "total": int(total),
     }
 
 
+def _receipt_out_list(db: Session, receipts: list[Receipt]) -> list[dict]:
+    """Batch user/offer lookups (no N+1); preserves order + output fields."""
+    uids = list({r.user_id for r in receipts})
+    oids = list({r.offer_id for r in receipts if r.offer_id})
+    users = {u.id: u for u in db.scalars(select(User).where(User.id.in_(uids))).all()} if uids else {}
+    offers = {o.id: o for o in db.scalars(select(Offer).where(Offer.id.in_(oids))).all()} if oids else {}
+    out = []
+    for r in receipts:
+        user = users.get(r.user_id)
+        offer = offers.get(r.offer_id) if r.offer_id else None
+        customer = user.full_name if user else None
+        out.append(_receipt_dict(r, user, offer, customer))
+    return out
+
+
 def _receipt_out(db: Session, r: Receipt) -> dict:
     user = db.get(User, r.user_id)
     offer = db.get(Offer, r.offer_id) if r.offer_id else None
     customer = user.full_name if user else None
+    return _receipt_dict(r, user, offer, customer)
+
+
+def _receipt_dict(r: Receipt, user: User | None, offer: Offer | None, customer: str | None) -> dict:
     return {
         # existing contract
         "id": r.id,
@@ -1222,7 +1241,7 @@ def dashboard_overview(db: Session) -> dict:
     recent_rows = db.scalars(
         select(Receipt).where(Receipt.status.in_(["APPROVED", "PAID"])).order_by(Receipt.submitted_at.desc()).limit(10)
     ).all()
-    recent_receipts = [_receipt_out(db, r) for r in recent_rows]
+    recent_receipts = _receipt_out_list(db, list(recent_rows))
 
     # Top retailers: approved receipts grouped by retailer identity.
     top_rows = db.execute(
