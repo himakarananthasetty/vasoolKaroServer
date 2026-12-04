@@ -391,6 +391,22 @@ class AuditLog(Base):
     )
 
 
+class SystemSetting(Base):
+    """Server-controlled boolean feature toggles (admin-backend-handoff §14)."""
+
+    __tablename__ = "system_settings"
+
+    key: Mapped[str] = mapped_column(String(120), primary_key=True)
+    label: Mapped[str] = mapped_column(String(120), nullable=False, server_default="")
+    description: Mapped[str] = mapped_column(String(500), nullable=False, server_default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    value_type: Mapped[str] = mapped_column(String(20), nullable=False, server_default="boolean")
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
 class OfferActivation(Base, TimestampMixin):
     __tablename__ = "offer_activations"
 

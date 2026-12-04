@@ -5,6 +5,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.auth.dependencies import get_current_user
@@ -12,7 +13,7 @@ from src.common.rate_limit import check_rate_limit
 from src.core.config import get_settings
 from src.core.db import get_db
 from src.core.errors import ValidationError
-from src.db.models import User
+from src.db.models import User, UserRole
 from src.users import service
 from src.users.schemas import ProfileOut, ProfileUpdateIn
 
@@ -20,8 +21,14 @@ router = APIRouter(tags=["me"])
 
 
 @router.get("/me", response_model=ProfileOut)
-def get_me(user: User = Depends(get_current_user)):
-    return user
+def get_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    roles = db.scalars(select(UserRole.role).where(UserRole.user_id == user.id)).all()
+    # Highest-privilege role for display; authorization re-checks user_roles.
+    admin_level = "super_admin" if "super_admin" in roles else ("admin" if "admin" in roles else None)
+    profile = ProfileOut.model_validate(user)
+    profile.role = admin_level or (roles[0] if roles else user.account_type)
+    profile.admin_level = admin_level
+    return profile
 
 
 @router.patch("/me", response_model=ProfileOut)

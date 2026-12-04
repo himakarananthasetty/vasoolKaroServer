@@ -44,3 +44,6 @@ class ProfileOut(BaseModel):
     deactivated_at: datetime | None
     created_at: datetime
     updated_at: datetime
+    # Authorization (read-only; derived from user_roles, never accepted as input)
+    role: str | None = None
+    admin_level: str | None = None

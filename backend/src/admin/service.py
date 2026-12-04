@@ -1,17 +1,88 @@
 from __future__ import annotations
 
+import secrets
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, or_, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.core.errors import Forbidden, NotFound, PayoutNotRequested, ReferenceInUse, ValidationError
-from src.db.models import AuditLog, Offer, Payout, PayoutEntry, Receipt, SupportRequest, User, UserRole, WalletLedger
+from src.auth.service import register_user, request_password_reset
+from src.common.email import send_recovery_email
+from src.core.errors import Conflict, Forbidden, NotFound, PayoutNotRequested, ReferenceInUse, ValidationError
+from src.db.models import (
+    AuditLog,
+    Offer,
+    Payout,
+    PayoutEntry,
+    Receipt,
+    SupportRequest,
+    SystemSetting,
+    User,
+    UserRole,
+    WalletLedger,
+)
+from src.wallet.service import get_balance
 
 ADMIN_LEVELS = ("admin", "super_admin")
 SUPER_ONLY = ("super_admin",)
+
+# Non-critical boolean toggles only. Critical financial switches are NOT
+# reachable through the generic PATCH route (admin-backend-handoff §14).
+CRITICAL_SETTING_PREFIXES = ("payout", "wallet", "ledger", "cashback_rate", "financial")
+
+VALID_RECEIPT_STATUSES = ("SUBMITTED", "REVIEWING", "APPROVED", "PAID", "REJECTED", "REVERSED")
+POSITIVE_LEDGER_TYPES = ("RECEIPT_CASHBACK", "REFERRAL_BONUS")
+
+REPORT_CATALOG: list[dict[str, str]] = [
+    {
+        "id": "cashback-summary",
+        "title": "Cashback summary",
+        "description": "Approved cashback and wallet movement by period",
+        "icon": "CB",
+        "tone": "tone-green",
+    },
+    {
+        "id": "payout-register",
+        "title": "Payout register",
+        "description": "Payout queue, settled references, and cancellations",
+        "icon": "PA",
+        "tone": "tone-blue",
+    },
+    {
+        "id": "receipt-activity",
+        "title": "Receipt activity",
+        "description": "Receipt submissions, approvals, rejections, and reversals",
+        "icon": "RC",
+        "tone": "tone-amber",
+    },
+    {
+        "id": "customer-ledger",
+        "title": "Customer ledger",
+        "description": "Per-customer wallet balance and cashback history",
+        "icon": "CL",
+        "tone": "tone-green",
+    },
+    {
+        "id": "audit-trail",
+        "title": "Audit trail",
+        "description": "Immutable record of privileged admin actions",
+        "icon": "AU",
+        "tone": "tone-blue",
+    },
+]
+
+DEFAULT_CASHBACK_TARGET_CENTS = 2_000_000
+
+_TONES = ("avatar-green", "avatar-blue", "avatar-amber", "avatar-rose")
+
+
+# ---------------------------------------------------------------------------
+# Input schemas (kept here for backwards compatibility with existing imports)
+# ---------------------------------------------------------------------------
 
 
 class PayoutActionIn(BaseModel):
@@ -39,6 +110,11 @@ class ReverseReceiptIn(BaseModel):
     reason: str = Field(min_length=3, max_length=200)
 
 
+# ---------------------------------------------------------------------------
+# Authorization + audit
+# ---------------------------------------------------------------------------
+
+
 def _require_admin(db: Session, user: User, super_only: bool = False) -> str:
     roles = db.scalars(select(UserRole.role).where(UserRole.user_id == user.id)).all()
     allowed = SUPER_ONLY if super_only else ADMIN_LEVELS
@@ -58,6 +134,51 @@ def audit(db: Session, actor: User, action: str, entity_type: str, entity_id: st
             detail=detail,
         )
     )
+
+
+# ---------------------------------------------------------------------------
+# Small formatting helpers
+# ---------------------------------------------------------------------------
+
+
+def _initials(name: str | None, fallback: str = "?") -> str:
+    if not name:
+        return fallback
+    parts = [p for p in name.replace(".", " ").split() if p]
+    if not parts:
+        return fallback
+    if len(parts) == 1:
+        return parts[0][:2].upper()
+    return (parts[0][0] + parts[-1][0]).upper()
+
+
+def _tone_for(seed: str) -> str:
+    return _TONES[sum(seed.encode()) % len(_TONES)]
+
+
+def _fmt_day(dt: datetime | None) -> str:
+    if dt is None:
+        return ""
+    return dt.strftime("%d %b %Y")
+
+
+def _fmt_dt(dt: datetime | None) -> str:
+    if dt is None:
+        return ""
+    return dt.strftime("%d %b %Y, %H:%M")
+
+
+def _reach(distinct_customers: int) -> str:
+    if distinct_customers >= 1_000_000:
+        return f"{distinct_customers / 1_000_000:.1f}M"
+    if distinct_customers >= 1_000:
+        return f"{distinct_customers / 1_000:.1f}K"
+    return str(distinct_customers)
+
+
+# ---------------------------------------------------------------------------
+# Existing analytics (unchanged contract)
+# ---------------------------------------------------------------------------
 
 
 def spending_overview(db: Session) -> list[dict]:
@@ -86,22 +207,41 @@ def spending_overview(db: Session) -> list[dict]:
     ]
 
 
-def list_payouts(db: Session, *, status: str | None, page: int, page_size: int) -> dict:
+# ---------------------------------------------------------------------------
+# Payouts (execution): list + complete + cancel, atomic + locked
+# ---------------------------------------------------------------------------
+
+
+def list_payouts(
+    db: Session,
+    *,
+    status: str | None,
+    page: int,
+    page_size: int,
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
+) -> dict:
     stmt = select(Payout)
     if status:
         stmt = stmt.where(Payout.status == status)
-    stmt = stmt.order_by(Payout.requested_at.desc())
+    if date_from is not None:
+        stmt = stmt.where(Payout.requested_at >= date_from)
+    if date_to is not None:
+        stmt = stmt.where(Payout.requested_at <= date_to)
+    # REQUESTED records first, then newest (admin-backend-handoff §11).
+    stmt = stmt.order_by((Payout.status == "REQUESTED").desc(), Payout.requested_at.desc())
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = db.scalars(stmt.offset((page - 1) * page_size).limit(page_size)).all()
     items = []
     for p in rows:
         owner = db.get(User, p.user_id)
         txn_count = db.scalar(select(func.count()).select_from(PayoutEntry).where(PayoutEntry.payout_id == p.id)) or 0
+        customer = owner.full_name if owner else None
         items.append(
             {
                 "id": p.id,
                 "user_id": p.user_id,
-                "full_name": owner.full_name if owner else None,
+                "full_name": customer,
                 "email": owner.email if owner else None,
                 "method": p.method,
                 "upi_id": p.upi_id,
@@ -112,6 +252,12 @@ def list_payouts(db: Session, *, status: str | None, page: int, page_size: int) 
                 "requested_at": p.requested_at,
                 "settled_at": p.settled_at,
                 "transaction_count": int(txn_count),
+                # admin-backend-handoff §11 shape
+                "customer": customer or "",
+                "amountCents": int(p.amount_cents),
+                "requested": _fmt_dt(p.requested_at),
+                "reference": p.payment_reference or "",
+                "statusLowercase": p.status.lower(),
             }
         )
     return {"items": items, "page": page, "page_size": page_size, "total": total}
@@ -146,7 +292,18 @@ def payout_transactions(db: Session, payout_id: uuid.UUID) -> list[dict]:
 
 
 def complete_payout(db: Session, admin: User, payout_id: uuid.UUID, reference: str) -> Payout:
-    payout = db.get(Payout, payout_id)
+    """Finish payout execution atomically (admin-backend-handoff §11).
+
+    1. Lock the payout row.
+    2. Confirm it exists and is still REQUESTED.
+    3. Validate reference (trimmed, 4-64 chars, unique among paid payouts).
+    4. Mark PAID, set settled_at + payment_reference.
+    5. Keep the linked payout_entries settled per the existing wallet contract
+       (append-only ledger; no new ledger rows, no double settlement).
+    6. Write an audit record with safe metadata only.
+    Commit is owned by the caller; any failure leaves no changes.
+    """
+    payout = db.scalar(select(Payout).where(Payout.id == payout_id).with_for_update())
     if payout is None:
         raise NotFound()
     if payout.status != "REQUESTED":
@@ -154,19 +311,42 @@ def complete_payout(db: Session, admin: User, payout_id: uuid.UUID, reference: s
     reference = reference.strip()
     if not (4 <= len(reference) <= 64):
         raise ValidationError("Payment reference must be 4-64 characters.")
-    in_use = db.scalar(select(Payout.id).where(Payout.payment_reference == reference, Payout.status == "PAID").limit(1))
+    in_use = db.scalar(
+        select(Payout.id).where(Payout.payment_reference == reference, Payout.status == "PAID", Payout.id != payout.id).limit(1)
+    )
     if in_use is not None:
         raise ReferenceInUse()
+
     payout.status = "PAID"
     payout.payment_reference = reference
     payout.settled_at = datetime.now(UTC)
-    audit(db, admin, "payout.complete", "payout", str(payout.id), {"reference": reference, "amount_cents": payout.amount_cents})
-    db.flush()
+    # Settle linked payout ledger entries: they remain linked (excluded from
+    # available balance) exactly once; no wallet_ledger row is created/edited.
+    linked = db.scalars(select(PayoutEntry).where(PayoutEntry.payout_id == payout.id).with_for_update()).all()
+    audit(
+        db,
+        admin,
+        "payout.complete",
+        "payout",
+        str(payout.id),
+        {"reference": reference, "amount_cents": payout.amount_cents, "linked_entries": len(linked)},
+    )
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        raise ReferenceInUse() from exc
     return payout
 
 
 def cancel_payout(db: Session, admin: User, payout_id: uuid.UUID, reason: str) -> Payout:
-    payout = db.get(Payout, payout_id)
+    """Cancel a REQUESTED payout atomically (admin-backend-handoff §11).
+
+    Locks the row, requires REQUESTED, saves trimmed reason (3-200) in note,
+    sets settled_at (schema pairs CANCELLED with a non-null settled_at),
+    releases the payout reservation by removing payout_entries links — wallet
+    ledger history is never deleted or edited — and writes an audit record.
+    """
+    payout = db.scalar(select(Payout).where(Payout.id == payout_id).with_for_update())
     if payout is None:
         raise NotFound()
     if payout.status != "REQUESTED":
@@ -174,7 +354,7 @@ def cancel_payout(db: Session, admin: User, payout_id: uuid.UUID, reason: str) -
     reason = reason.strip()
     if not (3 <= len(reason) <= 200):
         raise ValidationError("Reason must be 3-200 characters.")
-    # Release the linked ledger rows — balance restored, history untouched.
+    # Release open payout reservation; balance restored, ledger history untouched.
     db.execute(delete(PayoutEntry).where(PayoutEntry.payout_id == payout.id))
     payout.status = "CANCELLED"
     payout.note = reason
@@ -184,41 +364,126 @@ def cancel_payout(db: Session, admin: User, payout_id: uuid.UUID, reason: str) -
     return payout
 
 
-def customer_summary(db: Session, *, page: int, page_size: int) -> dict:
-    rows = db.execute(
+# ---------------------------------------------------------------------------
+# Customers
+# ---------------------------------------------------------------------------
+
+
+def _user_status(u: User) -> str:
+    if u.deleted_at is not None:
+        return "deleted"
+    if u.deactivated_at is not None:
+        return "suspended"
+    return "active"
+
+
+def _customer_stats(db: Session, user_id: uuid.UUID) -> dict[str, Any]:
+    receipt_row = db.execute(
         select(
-            User.id,
-            User.full_name,
-            User.email,
-            func.count(Receipt.id).label("claim_count"),
-            func.coalesce(func.sum(Receipt.total_cents), 0).label("spend_cents"),
-            func.coalesce(func.sum(Receipt.cashback_cents), 0).label("cashback_cents"),
-            func.max(Receipt.purchase_date).label("last_purchase_date"),
+            func.count(Receipt.id),
+            func.coalesce(func.sum(Receipt.total_cents), 0),
+            func.coalesce(func.sum(Receipt.cashback_cents), 0),
+            func.max(Receipt.submitted_at),
+        ).where(Receipt.user_id == user_id)
+    ).one()
+    receipts = int(receipt_row[0] or 0)
+    spend_cents = int(receipt_row[1] or 0)
+    receipt_cashback = int(receipt_row[2] or 0)
+    last_active = receipt_row[3]
+
+    ledger_cashback = db.scalar(
+        select(func.coalesce(func.sum(WalletLedger.amount_cents), 0)).where(
+            WalletLedger.user_id == user_id,
+            WalletLedger.amount_cents > 0,
+            WalletLedger.entry_type.in_(POSITIVE_LEDGER_TYPES),
         )
-        .join(Receipt, Receipt.user_id == User.id)
-        .group_by(User.id, User.full_name, User.email)
-        .order_by(text("spend_cents DESC"))
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-    ).all()
-    total = db.scalar(select(func.count(func.distinct(Receipt.user_id)))) or 0
+    )
+    user_obj = db.get(User, user_id)
+    balance = get_balance(db, user_obj).available_cents if user_obj is not None else 0
     return {
-        "items": [
-            {
-                "user_id": r.id,
-                "full_name": r.full_name,
-                "email": r.email,
-                "claim_count": r.claim_count,
-                "spend_cents": int(r.spend_cents),
-                "cashback_cents": int(r.cashback_cents),
-                "last_purchase_date": r.last_purchase_date,
-            }
-            for r in rows
-        ],
-        "page": page,
-        "page_size": page_size,
-        "total": int(total),
+        "receipts": receipts,
+        "spend_cents": spend_cents,
+        "receipt_cashback_cents": receipt_cashback,
+        "cashback_cents": int(ledger_cashback or 0),
+        "balance_cents": int(balance),
+        "last_active": last_active,
     }
+
+
+def customer_summary(
+    db: Session,
+    *,
+    page: int,
+    page_size: int,
+    search: str | None = None,
+    status: str | None = None,
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
+) -> dict:
+    stmt = select(User).where(User.account_type == "shopper", User.deleted_at.is_(None))
+    if date_from is not None:
+        stmt = stmt.where(User.created_at >= date_from)
+    if date_to is not None:
+        stmt = stmt.where(User.created_at <= date_to)
+    if search:
+        like = f"%{search.strip()}%"
+        stmt = stmt.where(or_(User.full_name.ilike(like), User.email.ilike(like), User.id == _maybe_uuid(search)))
+    if status == "suspended":
+        stmt = stmt.where(User.deactivated_at.is_not(None))
+    elif status == "active":
+        stmt = stmt.where(User.deactivated_at.is_(None))
+    stmt = stmt.order_by(User.created_at.desc())
+
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = db.scalars(stmt.offset((page - 1) * page_size).limit(page_size)).all()
+
+    items = []
+    for u in rows:
+        stats = _customer_stats(db, u.id)
+        name = u.full_name or ""
+        items.append(
+            {
+                # existing admin contract
+                "user_id": u.id,
+                "full_name": u.full_name,
+                "email": u.email,
+                "claim_count": stats["receipts"],
+                "spend_cents": stats["spend_cents"],
+                "cashback_cents": stats["receipt_cashback_cents"],
+                "last_purchase_date": None,
+                # admin-backend-handoff §7 shape
+                "id": u.id,
+                "initials": _initials(name, fallback=(u.email[:1] or "?").upper()),
+                "name": name or u.email,
+                "phone": u.phone_number or "",
+                "joined": _fmt_day(u.created_at),
+                "status": _user_status(u),
+                "receipts": stats["receipts"],
+                "cashbackCents": stats["cashback_cents"],
+                "balanceCents": stats["balance_cents"],
+                "lastActive": _fmt_dt(stats["last_active"]) or _fmt_dt(u.created_at),
+                "tone": _tone_for(str(u.id)),
+            }
+        )
+    # last_purchase_date for the legacy React contract
+    if items:
+        lp = db.execute(
+            select(Receipt.user_id, func.max(Receipt.purchase_date))
+            .where(Receipt.user_id.in_([i["user_id"] for i in items]))
+            .group_by(Receipt.user_id)
+        ).all()
+        last_purchase = {row[0]: row[1] for row in lp}
+        for item in items:
+            item["last_purchase_date"] = last_purchase.get(item["user_id"])
+
+    return {"items": items, "page": page, "page_size": page_size, "total": int(total)}
+
+
+def _maybe_uuid(value: str) -> uuid.UUID:
+    try:
+        return uuid.UUID(value.strip())
+    except (ValueError, AttributeError):
+        return uuid.UUID(int=0)
 
 
 def customer_merchant_breakdown(db: Session, user_id: uuid.UUID) -> list[dict]:
@@ -280,27 +545,270 @@ def customer_transactions(db: Session, user_id: uuid.UUID) -> list[dict]:
     ]
 
 
+def create_customer(db: Session, admin: User, *, full_name: str, email: str) -> uuid.UUID:
+    """Super-admin customer creation (admin-backend-handoff §7).
+
+    Creates a shopper account through the existing account service, assigns
+    the shopper account type server-side, kicks off the established password
+    setup flow, never returns a temporary password, and writes an audit row.
+    """
+    email = email.strip().lower()
+    if db.scalar(select(User.id).where(func.lower(User.email) == email, User.deleted_at.is_(None))) is not None:
+        raise Conflict("An account with this email already exists.")
+    return _create_account(
+        db,
+        admin,
+        email=email,
+        full_name=full_name.strip(),
+        account_type="shopper",
+        business_name=None,
+        action="admin.customer.create",
+    )
+
+
+def create_retailer(db: Session, admin: User, *, owner_name: str, email: str, business_name: str) -> uuid.UUID:
+    """Super-admin retailer creation (admin-backend-handoff §8)."""
+    email = email.strip().lower()
+    business_name = business_name.strip()
+    if not (2 <= len(business_name) <= 80):
+        raise ValidationError("business_name must be 2-80 characters.")
+    if db.scalar(select(User.id).where(func.lower(User.email) == email, User.deleted_at.is_(None))) is not None:
+        raise Conflict("An account with this email already exists.")
+    return _create_account(
+        db,
+        admin,
+        email=email,
+        full_name=owner_name.strip(),
+        account_type="retailer",
+        business_name=business_name,
+        action="admin.retailer.create",
+    )
+
+
+def _create_account(
+    db: Session,
+    admin: User,
+    *,
+    email: str,
+    full_name: str,
+    account_type: str,
+    business_name: str | None,
+    action: str,
+) -> uuid.UUID:
+    # Unusable random password; account is activated via password setup flow.
+    random_password = secrets.token_urlsafe(32)
+    try:
+        user, session, _raw_refresh = register_user(
+            db,
+            email=email,
+            password=random_password,
+            full_name=full_name,
+            account_type=account_type,
+            business_name=business_name,
+            date_of_birth=None,
+        )
+    except IntegrityError as exc:
+        raise Conflict("An account with this email already exists.") from exc
+    # register_user provisions a session; admin-created accounts must not
+    # receive any token. Discard it.
+    db.delete(session)
+    db.flush()
+    # Established password setup flow (single-use reset token, emailed;
+    # never returned in the API response).
+    raw_reset = request_password_reset(db, email)
+    db.flush()
+    send_recovery_email(email, raw_reset)
+    audit(db, admin, action, "user", str(user.id), {"account_type": account_type})
+    db.flush()
+    return user.id
+
+
+# ---------------------------------------------------------------------------
+# Retailers
+# ---------------------------------------------------------------------------
+
+
+def list_retailers(db: Session, *, page: int, page_size: int, search: str | None = None) -> dict:
+    stmt = select(User).where(User.account_type == "retailer", User.deleted_at.is_(None))
+    if search:
+        like = f"%{search.strip()}%"
+        stmt = stmt.where(
+            or_(
+                User.business_name.ilike(like),
+                User.full_name.ilike(like),
+                User.email.ilike(like),
+                User.id == _maybe_uuid(search),
+            )
+        )
+    stmt = stmt.order_by(User.created_at.desc())
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = db.scalars(stmt.offset((page - 1) * page_size).limit(page_size)).all()
+
+    items = []
+    for u in rows:
+        offers_count = db.scalar(select(func.count()).select_from(Offer).where(Offer.owner_id == u.id)) or 0
+        cashback = db.scalar(
+            select(func.coalesce(func.sum(Receipt.cashback_cents), 0))
+            .join(Offer, Offer.id == Receipt.offer_id)
+            .where(Offer.owner_id == u.id, Receipt.status.in_(["APPROVED", "PAID"]))
+        )
+        distinct_customers = (
+            db.scalar(
+                select(func.count(func.distinct(Receipt.user_id)))
+                .join(Offer, Offer.id == Receipt.offer_id)
+                .where(Offer.owner_id == u.id, Receipt.status.in_(["APPROVED", "PAID"]))
+            )
+            or 0
+        )
+        name = u.business_name or u.full_name or u.email
+        items.append(
+            {
+                "id": u.id,
+                "initials": _initials(name),
+                "name": name,
+                "owner": u.full_name or "",
+                "location": u.address or "",
+                "status": _user_status(u),
+                "offers": int(offers_count),
+                "reach": _reach(int(distinct_customers)),
+                "cashbackCents": int(cashback or 0),
+                "tone": _tone_for(str(u.id)),
+                "email": u.email,
+            }
+        )
+    return {"items": items, "page": page, "page_size": page_size, "total": int(total)}
+
+
+# ---------------------------------------------------------------------------
+# Offers (read-only admin view; never mutates budgets)
+# ---------------------------------------------------------------------------
+
+
+def list_offers(db: Session, *, page: int, page_size: int, search: str | None = None, status: str | None = None) -> dict:
+    stmt = select(Offer)
+    if search:
+        like = f"%{search.strip()}%"
+        stmt = stmt.where(or_(Offer.title.ilike(like), Offer.merchant_name.ilike(like), Offer.category.ilike(like)))
+    rows = db.scalars(stmt.order_by(Offer.ends_at.asc())).all()
+
+    now = datetime.now(UTC)
+    items = []
+    for o in rows:
+        claims = (
+            db.scalar(
+                select(func.count())
+                .select_from(Receipt)
+                .where(Receipt.offer_id == o.id, Receipt.status.in_(["APPROVED", "PAID"]))
+            )
+            or 0
+        )
+        if not o.active or o.ends_at <= now:
+            ostatus = "expired"
+        elif o.starts_at > now:
+            ostatus = "pending"
+        else:
+            ostatus = "active"
+        retailer_name = o.merchant_name
+        if o.owner_id is not None:
+            owner = db.get(User, o.owner_id)
+            if owner is not None and owner.business_name:
+                retailer_name = owner.business_name
+        item = {
+            "id": o.id,
+            "title": o.title,
+            "retailer": retailer_name,
+            "category": o.category,
+            "cashbackCents": int(o.cashback_cents),
+            "budgetCents": int(o.budget_cents),
+            "spentCents": int(o.spent_cents),
+            "claims": int(claims),
+            "status": ostatus,
+            "ends": _fmt_day(o.ends_at),
+        }
+        if status is None or status == ostatus:
+            items.append(item)
+    # status is derived; filter before paginating.
+    total = len(items)
+    items = items[(page - 1) * page_size : (page - 1) * page_size + page_size]
+    return {"items": items, "page": page, "page_size": page_size, "total": int(total)}
+
+
+# ---------------------------------------------------------------------------
+# Receipts (read-only admin view + existing review/reverse actions)
+# ---------------------------------------------------------------------------
+
+
 def review_queue(db: Session, status: str) -> list[dict]:
     rows = db.scalars(select(Receipt).where(Receipt.status == status).order_by(Receipt.submitted_at.asc()).limit(200)).all()
-    return [
-        {
-            "id": r.id,
-            "user_id": r.user_id,
-            "offer_id": r.offer_id,
-            "merchant_name": r.merchant_name,
-            "purchase_date": r.purchase_date,
-            "total_cents": int(r.total_cents),
-            "cashback_cents": int(r.cashback_cents),
-            "status": r.status,
-            "submitted_at": r.submitted_at,
-        }
-        for r in rows
-    ]
+    return [_receipt_out(db, r) for r in rows]
+
+
+def list_receipts(
+    db: Session,
+    *,
+    status: str | None,
+    page: int,
+    page_size: int,
+    search: str | None = None,
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
+) -> dict:
+    stmt = select(Receipt)
+    if status:
+        stmt = stmt.where(Receipt.status == status)
+    if date_from is not None:
+        stmt = stmt.where(Receipt.submitted_at >= date_from)
+    if date_to is not None:
+        stmt = stmt.where(Receipt.submitted_at <= date_to)
+    if search:
+        like = f"%{search.strip()}%"
+        stmt = stmt.where(
+            or_(
+                Receipt.merchant_name.ilike(like),
+                Receipt.receipt_number.ilike(like),
+                Receipt.id == _maybe_uuid(search),
+            )
+        )
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = db.scalars(stmt.order_by(Receipt.submitted_at.desc()).offset((page - 1) * page_size).limit(page_size)).all()
+    return {
+        "items": [_receipt_out(db, r) for r in rows],
+        "page": page,
+        "page_size": page_size,
+        "total": int(total),
+    }
+
+
+def _receipt_out(db: Session, r: Receipt) -> dict:
+    user = db.get(User, r.user_id)
+    offer = db.get(Offer, r.offer_id) if r.offer_id else None
+    customer = user.full_name if user else None
+    return {
+        # existing contract
+        "id": r.id,
+        "user_id": r.user_id,
+        "offer_id": r.offer_id,
+        "merchant_name": r.merchant_name,
+        "purchase_date": r.purchase_date,
+        "total_cents": int(r.total_cents),
+        "cashback_cents": int(r.cashback_cents),
+        "status": r.status,
+        "submitted_at": r.submitted_at,
+        "rejection_reason": r.rejection_reason,
+        # admin-backend-handoff §10 shape (lowercase status is acceptable for Angular)
+        "customer": customer or (user.email if user else ""),
+        "merchant": r.merchant_name,
+        "offer": offer.title if offer else "",
+        "amountCents": int(r.total_cents),
+        "cashbackCents": int(r.cashback_cents),
+        "submitted": _fmt_dt(r.submitted_at),
+        "statusLowercase": r.status.lower(),
+    }
 
 
 def decide_review(db: Session, admin: User, receipt_id: uuid.UUID, approve: bool, reason: str | None) -> Receipt:
     """Resolve a REVIEWING receipt: approve (credit wallet) or reject."""
-    receipt = db.get(Receipt, receipt_id)
+    receipt = db.scalar(select(Receipt).where(Receipt.id == receipt_id).with_for_update())
     if receipt is None:
         raise NotFound()
     if receipt.status != "REVIEWING":
@@ -337,7 +845,11 @@ def decide_review(db: Session, admin: User, receipt_id: uuid.UUID, approve: bool
 
 
 def reverse_receipt_credit(db: Session, admin: User, receipt_id: uuid.UUID, reason: str) -> Receipt:
-    """§6.17: reverse an approved receipt's cashback with a compensating ledger row."""
+    """Reverse an approved receipt's cashback with a compensating ledger row.
+
+    The original ledger row is never edited; a negative REVERSAL is appended
+    and an audit event is written (admin-backend-handoff §10).
+    """
     receipt = db.get(Receipt, receipt_id)
     if receipt is None:
         raise NotFound()
@@ -360,7 +872,6 @@ def reverse_receipt_credit(db: Session, admin: User, receipt_id: uuid.UUID, reas
     receipt.status = "REVERSED"
     receipt.rejection_reason = reason
 
-    # §6.17: reversal releases the offer budget, never below zero.
     offer_row = db.get(Offer, receipt.offer_id) if receipt.offer_id else None
     if offer_row is not None:
         offer_row.spent_cents = max(0, offer_row.spent_cents - original.amount_cents)
@@ -379,6 +890,339 @@ def reverse_receipt_credit(db: Session, admin: User, receipt_id: uuid.UUID, reas
     audit(db, admin, "receipt.reverse", "receipt", str(receipt.id), {"reason": reason, "amount_cents": original.amount_cents})
     db.flush()
     return receipt
+
+
+# ---------------------------------------------------------------------------
+# Dashboard overview
+# ---------------------------------------------------------------------------
+
+
+def dashboard_overview(db: Session) -> dict:
+    now = datetime.now(UTC)
+    period_days = 30
+    period_start = now - timedelta(days=period_days)
+    prev_start = period_start - timedelta(days=period_days)
+
+    active_customers = (
+        db.scalar(
+            select(func.count())
+            .select_from(User)
+            .where(User.account_type == "shopper", User.deleted_at.is_(None), User.deactivated_at.is_(None))
+        )
+        or 0
+    )
+    active_prev = (
+        db.scalar(
+            select(func.count())
+            .select_from(User)
+            .where(
+                User.account_type == "shopper",
+                User.deleted_at.is_(None),
+                User.deactivated_at.is_(None),
+                User.created_at <= period_start,
+            )
+        )
+        or 0
+    )
+
+    cashback_period = (
+        db.scalar(
+            select(func.coalesce(func.sum(WalletLedger.amount_cents), 0)).where(
+                WalletLedger.amount_cents > 0,
+                WalletLedger.entry_type.in_(POSITIVE_LEDGER_TYPES),
+                WalletLedger.created_at >= period_start,
+            )
+        )
+        or 0
+    )
+    cashback_prev = (
+        db.scalar(
+            select(func.coalesce(func.sum(WalletLedger.amount_cents), 0)).where(
+                WalletLedger.amount_cents > 0,
+                WalletLedger.entry_type.in_(POSITIVE_LEDGER_TYPES),
+                WalletLedger.created_at >= prev_start,
+                WalletLedger.created_at < period_start,
+            )
+        )
+        or 0
+    )
+
+    requested_payouts = db.scalar(select(func.count()).select_from(Payout).where(Payout.status == "REQUESTED")) or 0
+
+    approved_period = (
+        db.scalar(
+            select(func.count())
+            .select_from(Receipt)
+            .where(Receipt.status.in_(["APPROVED", "PAID"]), Receipt.submitted_at >= period_start)
+        )
+        or 0
+    )
+    approved_prev = (
+        db.scalar(
+            select(func.count())
+            .select_from(Receipt)
+            .where(
+                Receipt.status.in_(["APPROVED", "PAID"]),
+                Receipt.submitted_at >= prev_start,
+                Receipt.submitted_at < period_start,
+            )
+        )
+        or 0
+    )
+
+    def _change(cur: int, prev: int) -> str:
+        if prev == 0:
+            return "+100%" if cur > 0 else "0%"
+        pct = (cur - prev) * 100.0 / prev
+        return f"{'+' if pct >= 0 else ''}{pct:.1f}%"
+
+    metrics = [
+        {
+            "label": "Active customers",
+            "value": str(int(active_customers)),
+            "change": _change(int(active_customers), int(active_prev)),
+            "trend": "up" if active_customers >= active_prev else "down",
+            "icon": "CU",
+            "tone": "tone-green",
+        },
+        {
+            "label": "Cashback distributed",
+            "value": str(int(cashback_period)),
+            "change": _change(int(cashback_period), int(cashback_prev)),
+            "trend": "up" if cashback_period >= cashback_prev else "down",
+            "icon": "CB",
+            "tone": "tone-blue",
+        },
+        {
+            "label": "Requested payouts",
+            "value": str(int(requested_payouts)),
+            "change": "0%",
+            "trend": "up",
+            "icon": "PA",
+            "tone": "tone-amber",
+        },
+        {
+            "label": "Receipt activity",
+            "value": str(int(approved_period)),
+            "change": _change(int(approved_period), int(approved_prev)),
+            "trend": "up" if approved_period >= approved_prev else "down",
+            "icon": "RC",
+            "tone": "tone-green",
+        },
+    ]
+
+    # Activity series: approved receipts per day, last 7 days vs previous 7.
+    activity_series = []
+    day = (now - timedelta(days=6)).date()
+    for i in range(7):
+        d = day + timedelta(days=i)
+        cur = (
+            db.scalar(
+                select(func.count())
+                .select_from(Receipt)
+                .where(
+                    Receipt.status.in_(["APPROVED", "PAID"]),
+                    func.date(Receipt.submitted_at) == d,
+                )
+            )
+            or 0
+        )
+        prev_d = d - timedelta(days=7)
+        prev = (
+            db.scalar(
+                select(func.count())
+                .select_from(Receipt)
+                .where(
+                    Receipt.status.in_(["APPROVED", "PAID"]),
+                    func.date(Receipt.submitted_at) == prev_d,
+                )
+            )
+            or 0
+        )
+        activity_series.append({"label": d.strftime("%a"), "value": int(cur), "previousValue": int(prev)})
+
+    # Cashback goal for the current month (server-computed, never cached).
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    distributed_month = (
+        db.scalar(
+            select(func.coalesce(func.sum(WalletLedger.amount_cents), 0)).where(
+                WalletLedger.amount_cents > 0,
+                WalletLedger.entry_type.in_(POSITIVE_LEDGER_TYPES),
+                WalletLedger.created_at >= month_start,
+            )
+        )
+        or 0
+    )
+    if now.month == 12:
+        next_month = now.replace(year=now.year + 1, month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
+    else:
+        next_month = now.replace(month=now.month + 1, day=1, hour=0, minute=0, second=0, microsecond=0)
+    days_remaining = max(0, (next_month.date() - now.date()).days)
+    target = DEFAULT_CASHBACK_TARGET_CENTS
+    percent = min(100, int(int(distributed_month) * 100 / target)) if target else 0
+
+    # Recent receipts (approved activity only; rejected never counts as approved).
+    recent_rows = db.scalars(
+        select(Receipt).where(Receipt.status.in_(["APPROVED", "PAID"])).order_by(Receipt.submitted_at.desc()).limit(10)
+    ).all()
+    recent_receipts = [_receipt_out(db, r) for r in recent_rows]
+
+    # Top retailers: approved receipts grouped by retailer identity.
+    top_rows = db.execute(
+        select(
+            Offer.owner_id,
+            func.coalesce(User.business_name, Offer.merchant_name).label("name"),
+            func.count(Receipt.id).label("claims"),
+            func.coalesce(func.sum(Receipt.total_cents), 0).label("spend_cents"),
+            func.coalesce(func.sum(Receipt.cashback_cents), 0).label("cashback_cents"),
+        )
+        .join(Offer, Offer.id == Receipt.offer_id)
+        .outerjoin(User, User.id == Offer.owner_id)
+        .where(Receipt.status.in_(["APPROVED", "PAID"]))
+        .group_by(Offer.owner_id, func.coalesce(User.business_name, Offer.merchant_name))
+        .order_by(text("spend_cents DESC"))
+        .limit(5)
+    ).all()
+    top_retailers = [
+        {
+            "id": r.owner_id,
+            "name": r.name,
+            "claims": int(r.claims),
+            "spendCents": int(r.spend_cents),
+            "cashbackCents": int(r.cashback_cents),
+        }
+        for r in top_rows
+    ]
+
+    # Recent activity from immutable audit log, sensitive fields redacted.
+    activity_rows = db.scalars(select(AuditLog).order_by(AuditLog.created_at.desc()).limit(10)).all()
+    activities = [_audit_out(db, a) for a in activity_rows]
+
+    return {
+        "metrics": metrics,
+        "activitySeries": activity_series,
+        "cashbackGoal": {
+            "distributedCents": int(distributed_month),
+            "targetCents": target,
+            "percent": percent,
+            "daysRemaining": days_remaining,
+        },
+        "recentReceipts": recent_receipts,
+        "topRetailers": top_retailers,
+        "activities": activities,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Reports (server-defined descriptors; no fake downloads)
+# ---------------------------------------------------------------------------
+
+
+def report_catalog() -> list[dict[str, str]]:
+    return list(REPORT_CATALOG)
+
+
+# ---------------------------------------------------------------------------
+# Audit log
+# ---------------------------------------------------------------------------
+
+_SENSITIVE_KEYS = {"password", "password_hash", "token", "token_hash", "secret", "payment_credentials", "raw_body", "upi_id"}
+
+
+def _redact(detail: dict) -> dict:
+    if not isinstance(detail, dict):
+        return {}
+    return {k: v for k, v in detail.items() if k.lower() not in _SENSITIVE_KEYS}
+
+
+def _audit_out(db: Session, a: AuditLog) -> dict:
+    actor = db.get(User, a.actor_user_id) if a.actor_user_id else None
+    return {
+        "actor": actor.full_name if actor and actor.full_name else (actor.email if actor else "System"),
+        "action": a.action,
+        "detail": _safe_detail_text(a),
+        "time": _fmt_dt(a.created_at),
+        "scope": a.entity_type,
+        # extras
+        "entity_id": a.entity_id,
+        "actor_kind": a.actor_kind,
+        "detail_json": _redact(a.detail or {}),
+    }
+
+
+def _safe_detail_text(a: AuditLog) -> str:
+    d = _redact(a.detail or {})
+    parts = [f"{k}={v}" for k, v in d.items()]
+    base = f"{a.entity_type} {a.entity_id}".strip()
+    return base + (" " + " ".join(parts) if parts else "")
+
+
+def list_audit_logs(db: Session, *, page: int, page_size: int) -> dict:
+    total = db.scalar(select(func.count()).select_from(AuditLog)) or 0
+    rows = db.scalars(
+        select(AuditLog).order_by(AuditLog.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
+    ).all()
+
+    now = datetime.now(UTC)
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    events_this_month = db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.created_at >= month_start)) or 0
+    attributed = db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.actor_user_id.is_not(None))) or 0
+    attributed_percent = int(round(100.0 * int(attributed) / int(total))) if total else 100
+
+    return {
+        "eventsThisMonth": int(events_this_month),
+        "attributedPercent": attributed_percent,
+        "unresolvedAnomalies": 0,
+        "entries": [_audit_out(db, a) for a in rows],
+        "page": page,
+        "page_size": page_size,
+        "total": int(total),
+    }
+
+
+# ---------------------------------------------------------------------------
+# System settings
+# ---------------------------------------------------------------------------
+
+
+def _setting_out(s: SystemSetting) -> dict:
+    return {"key": s.key, "label": s.label, "description": s.description, "enabled": bool(s.enabled)}
+
+
+def list_system_settings(db: Session) -> list[dict]:
+    rows = db.scalars(select(SystemSetting).order_by(SystemSetting.key.asc())).all()
+    return [_setting_out(s) for s in rows]
+
+
+def patch_system_setting(db: Session, admin: User, key: str, enabled: bool) -> dict:
+    key = key.strip()
+    setting = db.scalar(select(SystemSetting).where(SystemSetting.key == key).with_for_update())
+    if setting is None:
+        raise NotFound("Unknown setting key.")
+    if setting.value_type != "boolean":
+        raise ValidationError("Only boolean settings can be toggled.")
+    if any(key.lower().startswith(p) for p in CRITICAL_SETTING_PREFIXES):
+        # Critical financial settings require explicit validation; not this generic route.
+        raise Forbidden("Critical financial settings cannot be changed via this route.")
+    before = bool(setting.enabled)
+    setting.enabled = bool(enabled)
+    setting.updated_by = admin.id
+    setting.updated_at = datetime.now(UTC)
+    audit(
+        db,
+        admin,
+        "system_setting.update",
+        "system_setting",
+        key,
+        {"key": key, "before": before, "after": bool(enabled)},
+    )
+    db.flush()
+    return _setting_out(setting)
+
+
+# ---------------------------------------------------------------------------
+# Support (unchanged)
+# ---------------------------------------------------------------------------
 
 
 def update_support_status(db: Session, admin: User, request_id: uuid.UUID, status: str) -> SupportRequest:
