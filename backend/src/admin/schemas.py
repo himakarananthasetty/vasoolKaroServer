@@ -65,3 +65,33 @@ class AdminRetailerCreateIn(_StrictModel):
 
 class SystemSettingPatchIn(_StrictModel):
     enabled: bool
+
+
+class AdminTeamInviteIn(_StrictModel):
+    full_name: str = Field(min_length=2, max_length=80)
+    email: str = Field(min_length=3, max_length=320)
+    role: str = Field(default="admin", pattern="^(admin|super_admin)$")
+
+    @field_validator("full_name")
+    @classmethod
+    def _strip_name(cls, v: str) -> str:
+        v = v.strip()
+        if not (2 <= len(v) <= 80):
+            raise ValueError("full_name must be 2-80 characters")
+        return v
+
+    @field_validator("email")
+    @classmethod
+    def _norm_email(cls, v: str) -> str:
+        v = v.strip().lower()
+        if "@" not in v or v.startswith("@") or v.endswith("@"):
+            raise ValueError("invalid email address")
+        return v
+
+
+class AdminTeamReasonIn(_StrictModel):
+    reason: str = Field(min_length=3, max_length=200)
+
+
+class AdminTeamNoteIn(_StrictModel):
+    note: str | None = Field(default=None, max_length=200)

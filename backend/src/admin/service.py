@@ -10,7 +10,7 @@ from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.auth.service import register_user, request_password_reset
+from src.auth.service import register_user, request_password_reset, revoke_all_sessions
 from src.common.email import send_recovery_email
 from src.core.errors import Conflict, Forbidden, NotFound, PayoutNotRequested, ReferenceInUse, ValidationError
 from src.db.models import (
@@ -25,6 +25,7 @@ from src.db.models import (
     UserRole,
     WalletLedger,
 )
+from src.db.models import Session as UserSession
 from src.wallet.service import get_balance
 
 ADMIN_LEVELS = ("admin", "super_admin")
@@ -218,12 +219,24 @@ def list_payouts(
     status: str | None,
     page: int,
     page_size: int,
+    search: str | None = None,
     date_from: datetime | None = None,
     date_to: datetime | None = None,
 ) -> dict:
     stmt = select(Payout)
     if status:
         stmt = stmt.where(Payout.status == status)
+    if search:
+        like = f"%{search.strip()}%"
+        owner_match = select(User.id).where(or_(User.full_name.ilike(like), User.email.ilike(like)))
+        stmt = stmt.where(
+            or_(
+                Payout.id == _maybe_uuid(search),
+                Payout.payment_reference.ilike(like),
+                Payout.upi_id.ilike(like),
+                Payout.user_id.in_(owner_match),
+            )
+        )
     if date_from is not None:
         stmt = stmt.where(Payout.requested_at >= date_from)
     if date_to is not None:
@@ -727,6 +740,7 @@ def _create_account(
     account_type: str,
     business_name: str | None,
     action: str,
+    role: str | None = None,
 ) -> uuid.UUID:
     # Unusable random password; account is activated via password setup flow.
     random_password = secrets.token_urlsafe(32)
@@ -746,14 +760,197 @@ def _create_account(
     # receive any token. Discard it.
     db.delete(session)
     db.flush()
+    # Staff invitations may request admin/super_admin instead of the
+    # account-type role register_user assigned.
+    if role is not None and role != account_type:
+        db.execute(delete(UserRole).where(UserRole.user_id == user.id))
+        db.add(UserRole(user_id=user.id, role=role))
+        db.flush()
     # Established password setup flow (single-use reset token, emailed;
     # never returned in the API response).
     raw_reset = request_password_reset(db, email)
     db.flush()
     send_recovery_email(email, raw_reset)
-    audit(db, admin, action, "user", str(user.id), {"account_type": account_type})
+    detail = {"account_type": account_type}
+    if role is not None:
+        detail["role"] = role
+    audit(db, admin, action, "user", str(user.id), detail)
     db.flush()
     return user.id
+
+
+# ---------------------------------------------------------------------------
+# Admin team (admin-backend-handoff §14)
+# ---------------------------------------------------------------------------
+
+
+def _roles_by_user(db: Session, user_ids: list[uuid.UUID]) -> dict[uuid.UUID, list[str]]:
+    if not user_ids:
+        return {}
+    rows = db.execute(select(UserRole.user_id, UserRole.role).where(UserRole.user_id.in_(user_ids))).all()
+    roles: dict[uuid.UUID, list[str]] = {}
+    for user_id, role in rows:
+        roles.setdefault(user_id, []).append(role)
+    return roles
+
+
+def _team_member(db: Session, user_id: uuid.UUID) -> tuple[User, list[str]]:
+    user = db.get(User, user_id)
+    roles = db.scalars(select(UserRole.role).where(UserRole.user_id == user_id)).all()
+    if user is None or user.deleted_at is not None or not any(r in ADMIN_LEVELS for r in roles):
+        raise NotFound()
+    return user, list(roles)
+
+
+def list_admin_team(
+    db: Session,
+    *,
+    page: int,
+    page_size: int,
+    search: str | None = None,
+) -> dict:
+    stmt = (
+        select(User)
+        .join(UserRole, UserRole.user_id == User.id)
+        .where(UserRole.role.in_(ADMIN_LEVELS), User.deleted_at.is_(None))
+    )
+    if search:
+        like = f"%{search.strip()}%"
+        stmt = stmt.where(or_(User.full_name.ilike(like), User.email.ilike(like), User.id == _maybe_uuid(search)))
+    stmt = stmt.distinct().order_by(User.created_at.desc(), User.id.desc())
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = db.scalars(stmt.offset((page - 1) * page_size).limit(page_size)).all()
+
+    ids = [u.id for u in rows]
+    roles = _roles_by_user(db, ids)
+    # A staff member is "invited" until the first session is created.
+    signed_in = set(db.scalars(select(UserSession.user_id).where(UserSession.user_id.in_(ids))).all()) if ids else set()
+    last_active = (
+        {
+            row[0]: row[1]
+            for row in db.execute(
+                select(UserSession.user_id, func.max(UserSession.last_used_at))
+                .where(UserSession.user_id.in_(ids))
+                .group_by(UserSession.user_id)
+            ).all()
+        }
+        if ids
+        else {}
+    )
+    # invitedBy is the creator recorded on the invitation audit row.
+    invite_actor_ids = (
+        {
+            row[0]: row[1]
+            for row in db.execute(
+                select(AuditLog.entity_id, AuditLog.actor_user_id)
+                .where(
+                    AuditLog.entity_type == "user",
+                    AuditLog.entity_id.in_([str(i) for i in ids]),
+                    AuditLog.action == "admin.team.invite",
+                    AuditLog.actor_user_id.is_not(None),
+                )
+                .order_by(AuditLog.created_at.asc())
+            ).all()
+        }
+        if ids
+        else {}
+    )
+    actor_ids = list({v for v in invite_actor_ids.values() if v is not None})
+    actors = {u.id: u for u in db.scalars(select(User).where(User.id.in_(actor_ids))).all()} if actor_ids else {}
+
+    items = []
+    for u in rows:
+        member_roles = roles.get(u.id, [])
+        role = "super_admin" if "super_admin" in member_roles else "admin"
+        if u.deactivated_at is not None:
+            status = "suspended"
+        elif u.id not in signed_in:
+            status = "invited"
+        else:
+            status = "active"
+        actor = actors.get(invite_actor_ids.get(str(u.id)))  # type: ignore[arg-type]
+        name = u.full_name or u.email
+        items.append(
+            {
+                "id": u.id,
+                "initials": _initials(name, fallback=(u.email[:1] or "?").upper()),
+                "name": name,
+                "email": u.email,
+                "role": role,
+                "status": status,
+                "invitedBy": (actor.full_name or actor.email) if actor is not None else "",
+                "lastActive": _fmt_dt(last_active.get(u.id)) or _fmt_dt(u.created_at),
+                "tone": _tone_for(str(u.id)),
+            }
+        )
+    return {"items": items, "page": page, "page_size": page_size, "total": int(total)}
+
+
+def invite_team_member(db: Session, admin: User, *, full_name: str, email: str, role: str) -> uuid.UUID:
+    if role not in ADMIN_LEVELS:
+        raise ValidationError("role must be admin or super_admin.")
+    email = email.strip().lower()
+    if db.scalar(select(User.id).where(func.lower(User.email) == email, User.deleted_at.is_(None))) is not None:
+        raise Conflict("An account with this email already exists.")
+    return _create_account(
+        db,
+        admin,
+        email=email,
+        full_name=full_name.strip(),
+        account_type="shopper",
+        business_name=None,
+        action="admin.team.invite",
+        role=role,
+    )
+
+
+def _is_invited(db: Session, user_id: uuid.UUID) -> bool:
+    return db.scalar(select(UserSession.id).where(UserSession.user_id == user_id).limit(1)) is None
+
+
+def resend_team_invite(db: Session, admin: User, user_id: uuid.UUID, note: str | None = None) -> None:
+    user, _roles = _team_member(db, user_id)
+    if not _is_invited(db, user_id):
+        raise Conflict("Account is already active.")
+    raw_reset = request_password_reset(db, user.email)
+    db.flush()
+    send_recovery_email(user.email, raw_reset)
+    audit(db, admin, "admin.team.resend_invite", "user", str(user.id), {"note": note} if note else {})
+
+
+def deactivate_team_member(db: Session, admin: User, user_id: uuid.UUID, reason: str) -> None:
+    user, roles = _team_member(db, user_id)
+    if user.id == admin.id:
+        raise Conflict("You cannot deactivate your own account.")
+    if user.deactivated_at is not None:
+        raise Conflict("Account is already suspended.")
+    if "super_admin" in roles:
+        active_super_admins = (
+            db.scalar(
+                select(func.count(func.distinct(User.id)))
+                .select_from(User)
+                .join(UserRole, UserRole.user_id == User.id)
+                .where(
+                    UserRole.role == "super_admin",
+                    User.deleted_at.is_(None),
+                    User.deactivated_at.is_(None),
+                )
+            )
+            or 0
+        )
+        if active_super_admins <= 1:
+            raise Conflict("The final active Super Admin cannot be deactivated.")
+    user.deactivated_at = datetime.now(UTC)
+    revoke_all_sessions(db, user.id)
+    audit(db, admin, "admin.team.deactivate", "user", str(user.id), {"reason": reason})
+
+
+def reactivate_team_member(db: Session, admin: User, user_id: uuid.UUID) -> None:
+    user, _roles = _team_member(db, user_id)
+    if user.deactivated_at is None:
+        raise Conflict("Account is not suspended.")
+    user.deactivated_at = None
+    audit(db, admin, "admin.team.reactivate", "user", str(user.id), {})
 
 
 # ---------------------------------------------------------------------------

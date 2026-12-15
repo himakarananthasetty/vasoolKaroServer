@@ -457,3 +457,71 @@ def test_admin_totals_across_pages(client):
     assert p1["total"] == p2["total"] and p1["total"] >= 3  # total = full filtered set, not page size
     assert len(p1["items"]) == 1 and len(p2["items"]) == 1
     assert p1["items"][0]["id"] != p2["items"][0]["id"]  # deterministic ordering
+
+
+def test_admin_team_pagination_search_and_actions(client):
+    admin = _mk_admin(client)
+    h = admin["headers"]
+    email = f"staff-{uuid.uuid4().hex[:8]}@example.com"
+
+    created = client.post(
+        "/api/v1/super-admin/admin-team/invite",
+        headers=h,
+        json={"full_name": "Priya Sharma", "email": email, "role": "admin"},
+    )
+    assert created.status_code == 201, created.text
+    member_id = created.json()["data"]["id"]
+
+    listed = client.get(
+        "/api/v1/super-admin/admin-team", headers=h, params={"page": 1, "page_size": 10, "search": email}
+    )
+    assert listed.status_code == 200, listed.text
+    body = listed.json()
+    assert body["success"] is True
+    assert body["meta"]["total"] == 1
+    item = body["data"]["items"][0]
+    assert item["id"] == member_id
+    assert item["email"] == email
+    assert item["name"] == "Priya Sharma"
+    assert item["role"] == "admin"
+    assert item["status"] == "invited"
+    assert "password" not in str(body)
+
+    duplicate = client.post(
+        "/api/v1/super-admin/admin-team/invite",
+        headers=h,
+        json={"full_name": "Priya Sharma", "email": email, "role": "admin"},
+    )
+    assert duplicate.status_code == 409
+
+    resent = client.post(f"/api/v1/super-admin/admin-team/{member_id}/resend-invite", headers=h, json={})
+    assert resent.status_code == 200
+
+    suspended = client.post(
+        f"/api/v1/super-admin/admin-team/{member_id}/deactivate",
+        headers=h,
+        json={"reason": "No longer with the team"},
+    )
+    assert suspended.status_code == 200
+    status = client.get("/api/v1/super-admin/admin-team", headers=h, params={"search": email}).json()
+    assert status["data"]["items"][0]["status"] == "suspended"
+
+    again = client.post(
+        f"/api/v1/super-admin/admin-team/{member_id}/deactivate",
+        headers=h,
+        json={"reason": "No longer with the team"},
+    )
+    assert again.status_code == 409
+
+    restored = client.post(f"/api/v1/super-admin/admin-team/{member_id}/reactivate", headers=h, json={})
+    assert restored.status_code == 200
+    status = client.get("/api/v1/super-admin/admin-team", headers=h, params={"search": email}).json()
+    assert status["data"]["items"][0]["status"] == "invited"
+
+
+def test_admin_team_requires_super_admin(client, shopper):
+    assert client.get("/api/v1/super-admin/admin-team", headers=shopper["headers"]).status_code == 403
+    assert client.get("/api/v1/super-admin/admin-team").status_code == 401
+
+    admin = _mk_admin(client, role="admin")
+    assert client.get("/api/v1/super-admin/admin-team", headers=admin["headers"]).status_code == 403

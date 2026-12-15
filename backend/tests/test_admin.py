@@ -163,3 +163,29 @@ def test_admin_overview_and_customers(client, shopper, offer):
     assert overview.status_code == 200
     customers = client.get("/api/v1/admin/customers", headers=admin["headers"])
     assert customers.status_code in (200, 404)  # 404 only if route naming differs
+
+
+def test_admin_payout_search(client, shopper, offer):
+    admin = _admin_signup(client)
+    _fund(client, shopper, offer, times=1)
+    payout = client.post(
+        "/api/v1/wallet/payouts",
+        headers=_pay(shopper["headers"]),
+        json={"method": "UPI", "upi_id": "search@upi"},
+    ).json()
+    h = admin["headers"]
+
+    by_email = client.get("/api/v1/admin/payouts", headers=h, params={"search": shopper["user"]["email"]})
+    assert by_email.status_code == 200
+    body = by_email.json()
+    assert body["total"] == 1
+    assert body["items"][0]["id"] == payout["id"]
+
+    by_id = client.get("/api/v1/admin/payouts", headers=h, params={"search": payout["id"]})
+    assert by_id.status_code == 200
+    assert by_id.json()["total"] == 1
+
+    no_match = client.get("/api/v1/admin/payouts", headers=h, params={"search": "no-such-payout"})
+    assert no_match.status_code == 200
+    assert no_match.json()["total"] == 0
+    assert no_match.json()["items"] == []

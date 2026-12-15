@@ -8,7 +8,14 @@ from sqlalchemy.orm import Session
 
 from src.auth.dependencies import csrf_protect, require_roles  # load core.db/psycopg before crypto
 from src.admin import service
-from src.admin.schemas import AdminCustomerCreateIn, AdminRetailerCreateIn, SystemSettingPatchIn
+from src.admin.schemas import (
+    AdminCustomerCreateIn,
+    AdminRetailerCreateIn,
+    AdminTeamInviteIn,
+    AdminTeamNoteIn,
+    AdminTeamReasonIn,
+    SystemSettingPatchIn,
+)
 from src.admin.service import CancelPayoutIn, CompletePayoutIn, ReverseReceiptIn, SupportStatusIn
 from src.common.envelope import ok, page_meta
 from src.common.rate_limit import check_rate_limit
@@ -79,6 +86,82 @@ def patch_system_setting(
     setting = service.patch_system_setting(db, user, key, body.enabled)
     db.commit()
     return ok(setting, message="Setting updated successfully")
+
+
+# ---------------------------------------------------------------------------
+# Admin team
+# ---------------------------------------------------------------------------
+
+
+@router.get("/super-admin/admin-team")
+def list_admin_team(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    search: str | None = Query(default=None, max_length=200),
+    user: User = _super,
+    db: Session = Depends(get_db),
+):
+    result = service.list_admin_team(db, page=page, page_size=page_size, search=search)
+    meta = page_meta(page, page_size, result["total"])
+    return ok({"items": result["items"], "total": result["total"]}, message="Admin team fetched successfully", meta=meta)
+
+
+@router.post("/super-admin/admin-team/invite", status_code=201, dependencies=[Depends(csrf_protect)])
+def invite_admin_team_member(
+    body: AdminTeamInviteIn,
+    user: User = _super,
+    db: Session = Depends(get_db),
+):
+    check_rate_limit(
+        db, action="admin_team_invite", subject_kind="admin", subject_id=str(user.id), limit=30, window_seconds=3600
+    )
+    member_id = service.invite_team_member(db, user, full_name=body.full_name, email=body.email, role=body.role)
+    db.commit()
+    return ok({"id": member_id}, message="Invitation sent successfully")
+
+
+@router.post("/super-admin/admin-team/{member_id}/resend-invite", dependencies=[Depends(csrf_protect)])
+def resend_admin_team_invite(
+    member_id: uuid.UUID,
+    body: AdminTeamNoteIn,
+    user: User = _super,
+    db: Session = Depends(get_db),
+):
+    check_rate_limit(
+        db, action="admin_team_resend", subject_kind="admin", subject_id=str(user.id), limit=60, window_seconds=3600
+    )
+    service.resend_team_invite(db, user, member_id, note=body.note)
+    db.commit()
+    return ok({}, message="Invitation resent successfully")
+
+
+@router.post("/super-admin/admin-team/{member_id}/deactivate", dependencies=[Depends(csrf_protect)])
+def deactivate_admin_team_member(
+    member_id: uuid.UUID,
+    body: AdminTeamReasonIn,
+    user: User = _super,
+    db: Session = Depends(get_db),
+):
+    check_rate_limit(
+        db, action="admin_team_deactivate", subject_kind="admin", subject_id=str(user.id), limit=60, window_seconds=3600
+    )
+    service.deactivate_team_member(db, user, member_id, body.reason)
+    db.commit()
+    return ok({}, message="Staff account suspended")
+
+
+@router.post("/super-admin/admin-team/{member_id}/reactivate", dependencies=[Depends(csrf_protect)])
+def reactivate_admin_team_member(
+    member_id: uuid.UUID,
+    user: User = _super,
+    db: Session = Depends(get_db),
+):
+    check_rate_limit(
+        db, action="admin_team_reactivate", subject_kind="admin", subject_id=str(user.id), limit=60, window_seconds=3600
+    )
+    service.reactivate_team_member(db, user, member_id)
+    db.commit()
+    return ok({}, message="Staff account reactivated")
 
 
 # ---------------------------------------------------------------------------
@@ -161,12 +244,21 @@ def list_payouts(
     status: str | None = Query(default=None, pattern="^(REQUESTED|PAID|CANCELLED)$"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    search: str | None = Query(default=None, max_length=200),
     date_from: datetime | None = Query(default=None),
     date_to: datetime | None = Query(default=None),
     user: User = _admin,
     db: Session = Depends(get_db),
 ):
-    return service.list_payouts(db, status=status, page=page, page_size=page_size, date_from=date_from, date_to=date_to)
+    return service.list_payouts(
+        db,
+        status=status,
+        page=page,
+        page_size=page_size,
+        search=search,
+        date_from=date_from,
+        date_to=date_to,
+    )
 
 
 @router.get("/admin/payouts/{payout_id}/transactions")
