@@ -131,3 +131,91 @@ def test_password_change_revokes_other_sessions(client):
 def test_me_requires_auth(client):
     assert client.get("/api/v1/me").status_code == 401
     assert client.get("/api/v1/me", headers={"Authorization": "Bearer not-a-token"}).status_code == 401
+
+
+# --- Public dashboard "Create account" (POST /auth/register) --------------------
+
+
+def _register(client, *, email: str | None = None, password: str = "Str0ng!pass9", full_name: str = "Priya Sharma", **extra):
+    return client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": full_name,
+            "email": email or _u("register"),
+            "password": password,
+            **extra,
+        },
+    )
+
+
+def test_register_creates_admin_without_session(client):
+    from sqlalchemy import func, select  # noqa: PLC0415
+
+    from src.core.db import SessionLocal  # noqa: PLC0415
+    from src.db.models import AuditLog, User, UserRole  # noqa: PLC0415
+    from src.db.models import Session as UserSession  # noqa: PLC0415
+
+    email = _u("Register.Admin")
+    r = _register(client, email=email.upper(), full_name="  Priya Sharma  ")
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body == {"success": True, "message": "Account created successfully", "data": {}}
+    # No session cookie is issued; the dashboard sends the user to sign in.
+    assert not r.cookies
+
+    with SessionLocal() as db:
+        user = db.scalar(select(User).where(func.lower(User.email) == email.lower()))
+        assert user is not None
+        assert user.email == email.lower()
+        assert user.full_name == "Priya Sharma"
+        assert user.password_hash != "Str0ng!pass9"
+        roles = set(db.scalars(select(UserRole.role).where(UserRole.user_id == user.id)))
+        assert roles == {"admin"}
+        assert db.scalar(select(func.count()).select_from(UserSession).where(UserSession.user_id == user.id)) == 0
+        audit = db.scalar(select(AuditLog).where(AuditLog.action == "auth.register", AuditLog.entity_id == str(user.id)))
+        assert audit is not None
+        assert audit.actor_kind == "public"
+        assert audit.detail == {"role": "admin"}
+
+    # Password was hashed through the normal service and works at sign-in.
+    login = client.post("/api/v1/auth/login", json={"email": email, "password": "Str0ng!pass9"})
+    assert login.status_code == 200, login.text
+
+
+def test_register_duplicate_email_case_insensitive(client):
+    email = _u("register-dupe")
+    assert _register(client, email=email).status_code == 201
+    r = _register(client, email=email.upper())
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "email_already_registered"
+
+
+def test_register_rejects_invalid_input(client):
+    assert _register(client, password="short").status_code == 422
+    assert _register(client, full_name="A").status_code == 422
+    # The browser must never be able to choose its own role.
+    r = _register(client, role="super_admin")
+    assert r.status_code == 422
+
+
+def test_register_rate_limited(client):
+    from datetime import UTC, datetime  # noqa: PLC0415
+
+    from src.core.db import SessionLocal  # noqa: PLC0415
+    from src.db.models import RateLimitEvent  # noqa: PLC0415
+
+    with SessionLocal() as db:
+        for _ in range(10):
+            db.add(
+                RateLimitEvent(
+                    action="register",
+                    subject_kind="ip",
+                    subject_id="testclient",
+                    occurred_at=datetime.now(UTC),
+                )
+            )
+        db.commit()
+
+    r = _register(client)
+    assert r.status_code == 429
+    assert r.json()["error"]["code"] == "rate_limited"

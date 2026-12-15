@@ -139,7 +139,8 @@ def register_staff(db: Session, *, email: str, password: str, full_name: str) ->
     return user
 
 
-def _create_session(db: Session, user: User) -> UserSession:    raw, token_hash, expires_at = new_refresh_token()
+def _create_session(db: Session, user: User) -> UserSession:
+    raw, token_hash, expires_at = new_refresh_token()
     session = UserSession(user_id=user.id, token_hash=token_hash, expires_at=expires_at)
     db.add(session)
     db.flush()
