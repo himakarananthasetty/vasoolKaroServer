@@ -20,6 +20,28 @@ class SignupIn(BaseModel):
         return v.strip() if isinstance(v, str) else v
 
 
+class RegisterIn(BaseModel):
+    """Dashboard "Create account" (admin-backend-handoff §2).
+
+    Only the three fields the screen sends are accepted; ``extra="forbid"``
+    rejects attempts to smuggle in ``role``/``account_type``/financial fields.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    full_name: str = Field(min_length=2, max_length=80)
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("full_name")
+    @classmethod
+    def _strip_name(cls, v: str) -> str:
+        v = v.strip()
+        if not (2 <= len(v) <= 80):
+            raise ValueError("full_name must be 2-80 characters")
+        return v
+
+
 class LoginIn(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=128)

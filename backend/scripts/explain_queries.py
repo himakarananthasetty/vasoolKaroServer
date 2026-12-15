@@ -22,7 +22,7 @@ def main() -> int:
         for name, q in QUERIES.items():
             print(f"=== {name}")
             try:
-                for row in conn.exec_driver_sql("EXPLAIN " + q).fetchall():
+                for row in conn.exec_driver_sql("EXPLAIN ANALYZE " + q)  # read-only SELECTs; executes query.fetchall():
                     print("   ", row[0])
             except Exception as exc:  # noqa: BLE001
                 print("   error:", type(exc).__name__)

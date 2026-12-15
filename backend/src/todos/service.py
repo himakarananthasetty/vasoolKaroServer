@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from src.common.account_lock import lock_account
 from src.core.errors import NotFound, ValidationError
 from src.db.models import Todo, User
 
@@ -63,6 +64,7 @@ def list_todos(db: Session, user: User, *, month: str | None, page: int = 1, pag
 
 
 def create_todo(db: Session, user: User, body: TodoCreateIn) -> Todo:
+    lock_account(db, user.id)
     row = Todo(user_id=user.id, title=body.title, due_on=body.due_on)
     db.add(row)
     db.flush()

@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from src.common.account_lock import lock_account
 from src.core.errors import ValidationError
 from src.db.models import SupportRequest, User
 
@@ -42,6 +43,7 @@ def create_request(db: Session, user: User, topic: str, message: str) -> Support
     message = message.strip()
     if not (10 <= len(message) <= 2000):
         raise ValidationError("message must be 10-2000 characters.")
+    lock_account(db, user.id)
     row = SupportRequest(user_id=user.id, topic=topic, message=message)
     db.add(row)
     db.flush()

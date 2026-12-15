@@ -12,10 +12,12 @@ from src.auth.schemas import (
     PasswordRecoveryIn,
     ProfileOut,
     RefreshIn,
+    RegisterIn,
     SignupIn,
     TokenOut,
 )
 from src.common.email import send_recovery_email
+from src.common.envelope import ok
 from src.common.rate_limit import check_rate_limit
 from src.core.db import get_db
 from src.core.errors import RateLimited
@@ -71,6 +73,27 @@ def signup(body: SignupIn, request: Request, db: Session = Depends(get_db)):
     )
     db.commit()
     return _tokens(db, user, session, raw_refresh)
+
+
+@router.post("/register", status_code=201)
+def register(body: RegisterIn, request: Request, db: Session = Depends(get_db)):
+    """Public dashboard sign-up (admin-backend-handoff §2).
+
+    Creates an ``admin`` staff account without a session; the dashboard sends
+    the user to the sign-in screen. Returns the standard envelope.
+    """
+    check_rate_limit(
+        db,
+        action="register",
+        subject_kind="ip",
+        subject_id=client_ip(request),
+        limit=10,
+        window_seconds=900,
+        error_factory=lambda wait: RateLimited("Too many registration attempts.", retry_after_seconds=wait),
+    )
+    service.register_staff(db, email=body.email, password=body.password, full_name=body.full_name)
+    db.commit()
+    return ok({}, message="Account created successfully")
 
 
 @router.post("/login", response_model=TokenOut)

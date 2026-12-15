@@ -322,6 +322,9 @@ def complete_payout(db: Session, admin: User, payout_id: uuid.UUID, reference: s
     payout = db.scalar(select(Payout).where(Payout.id == payout_id).with_for_update())
     if payout is None:
         raise NotFound()
+    db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"account:{payout.user_id}"}
+    )  # ordered after payout-row lock
     if payout.status != "REQUESTED":
         raise PayoutNotRequested()
     reference = reference.strip()
@@ -365,6 +368,9 @@ def cancel_payout(db: Session, admin: User, payout_id: uuid.UUID, reason: str) -
     payout = db.scalar(select(Payout).where(Payout.id == payout_id).with_for_update())
     if payout is None:
         raise NotFound()
+    db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"account:{payout.user_id}"}
+    )  # ordered after payout-row lock
     if payout.status != "REQUESTED":
         raise PayoutNotRequested()
     reason = reason.strip()

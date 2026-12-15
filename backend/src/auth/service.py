@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, date, datetime, timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -14,6 +14,7 @@ from src.core.errors import (
     InvalidCredentials,
     MinimumAge,
     Unauthorized,
+    ValidationError,
     WeakPassword,
 )
 from src.core.security import (
@@ -22,7 +23,7 @@ from src.core.security import (
     new_refresh_token,
     verify_password,
 )
-from src.db.models import PasswordResetToken, User, UserRole
+from src.db.models import AuditLog, PasswordResetToken, User, UserRole
 from src.db.models import Session as UserSession
 
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
@@ -89,8 +90,56 @@ def register_user(
     return user, session, _raw_refresh_of(session)
 
 
-def _create_session(db: Session, user: User) -> UserSession:
-    raw, token_hash, expires_at = new_refresh_token()
+def register_staff(db: Session, *, email: str, password: str, full_name: str) -> User:
+    """Create a dashboard staff account (admin-backend-handoff §2).
+
+    Unlike ``register_user`` this never creates a session, never accepts a
+    role from the caller, and always assigns the default staff role ``admin``
+    server-side. The dashboard sends the new user back to the sign-in screen.
+    """
+    if len(password) < 8:
+        raise WeakPassword()
+    name = full_name.strip()
+    if not (2 <= len(name) <= 80):
+        raise ValidationError("full_name must be 2-80 characters.")
+
+    email = email.strip().lower()
+    exists = db.scalar(select(User.id).where(func.lower(User.email) == email))
+    if exists is not None:
+        raise EmailAlreadyRegistered()
+
+    user = User(
+        email=email,
+        password_hash=hash_password(password),
+        full_name=name,
+        # Staff accounts are not retailers; authorization comes from user_roles.
+        account_type="shopper",
+        business_name=None,
+        date_of_birth=None,
+        referral_code=generate_referral_code(db),
+    )
+    db.add(user)
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        raise EmailAlreadyRegistered() from exc
+
+    db.add(UserRole(user_id=user.id, role="admin"))
+    db.add(
+        AuditLog(
+            actor_user_id=None,
+            actor_kind="public",
+            action="auth.register",
+            entity_type="user",
+            entity_id=str(user.id),
+            detail={"role": "admin"},
+        )
+    )
+    db.flush()
+    return user
+
+
+def _create_session(db: Session, user: User) -> UserSession:    raw, token_hash, expires_at = new_refresh_token()
     session = UserSession(user_id=user.id, token_hash=token_hash, expires_at=expires_at)
     db.add(session)
     db.flush()
