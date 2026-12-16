@@ -52,11 +52,10 @@ def test_location_overwrites_single_row(client, shopper):
     )
 
     with SessionLocal() as db:
-        count = db.scalar(
-            select(func.count()).select_from(UserLocation).where(UserLocation.user_id == shopper["user"]["id"])
-        )
+        count = db.scalar(select(func.count()).select_from(UserLocation).where(UserLocation.user_id == shopper["user"]["id"]))
         assert count == 1
         row = db.get(UserLocation, shopper["user"]["id"])
+        assert row is not None
         assert float(row.latitude) == 13.0
         assert float(row.longitude) == 78.0
         assert row.accuracy_meters is None

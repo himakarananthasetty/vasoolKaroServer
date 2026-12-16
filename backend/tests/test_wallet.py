@@ -160,6 +160,7 @@ def test_different_key_after_settlement_creates_new_payout(client, shopper, offe
     first = client.post("/api/v1/wallet/payouts", headers=_pay(shopper), json={"method": "UPI", "upi_id": "user@upi"}).json()
     with SessionLocal() as db:
         row = db.get(Payout, _uuid.UUID(first["id"]))
+        assert row is not None
         row.status = "CANCELLED"
         row.note = "test cancel"
         row.settled_at = datetime.now(UTC)

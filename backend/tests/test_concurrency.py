@@ -9,8 +9,8 @@ from sqlalchemy import func, select, text
 
 from src.auth.service import register_user
 from src.core.db import SessionLocal
-from src.core.errors import DeleteBlocked, PayoutNotRequested
-from src.db.models import Receipt, User, WalletLedger
+from src.core.errors import DeleteBlocked
+from src.db.models import User, WalletLedger
 from src.users.service import delete_account
 
 
@@ -38,6 +38,7 @@ def test_concurrent_account_deletion_single_winner():
         with SessionLocal() as db:
             try:
                 u = db.get(User, uid)
+                assert u is not None
                 delete_account(db, u)
                 db.commit()
                 results.append("deleted")
@@ -57,6 +58,7 @@ def test_concurrent_account_deletion_single_winner():
     assert results.count("blocked") >= 1, results
     with SessionLocal() as db:
         u = db.get(User, uid)
+        assert u is not None
         assert u.deleted_at is not None
 
 
@@ -148,7 +150,9 @@ def test_no_partial_deletion_on_blocker():
     with SessionLocal() as db:
         before = db.scalar(select(User.full_name).where(User.id == uid))
         try:
-            delete_account(db, db.get(User, uid))
+            user = db.get(User, uid)
+            assert user is not None
+            delete_account(db, user)
             db.commit()
             raise AssertionError("expected DeleteBlocked")
         except DeleteBlocked:

@@ -161,6 +161,7 @@ class Receipt(Base, TimestampMixin):
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
     user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     offer_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("offers.id", ondelete="RESTRICT"), nullable=False)
+    store_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("stores.id", ondelete="SET NULL"))
     merchant_name: Mapped[str] = mapped_column(String(80), nullable=False)
     purchase_date: Mapped[date] = mapped_column(Date, nullable=False)
     total_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -196,8 +197,9 @@ class WalletLedger(Base, TimestampMixin):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
     user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    store_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("stores.id", ondelete="SET NULL"))
     entry_type: Mapped[str] = mapped_column(
-        Enum("RECEIPT_CASHBACK", "REFERRAL_BONUS", "REVERSAL", name="ledger_entry_type"),
+        Enum("RECEIPT_CASHBACK", "REFERRAL_BONUS", "REVERSAL", "STORE_GRANT", "STORE_REVOKE", name="ledger_entry_type"),
         nullable=False,
     )
     amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -209,8 +211,8 @@ class WalletLedger(Base, TimestampMixin):
 
     __table_args__ = (
         CheckConstraint(
-            "(entry_type = 'REVERSAL' AND amount_cents < 0 AND reversal_of IS NOT NULL)"
-            " OR (entry_type <> 'REVERSAL' AND amount_cents > 0 AND reversal_of IS NULL)",
+            "(entry_type IN ('REVERSAL', 'STORE_REVOKE') AND amount_cents < 0 AND reversal_of IS NOT NULL)"
+            " OR (entry_type NOT IN ('REVERSAL', 'STORE_REVOKE') AND amount_cents > 0 AND reversal_of IS NULL)",
             name="chk_ledger_sign_rules",
         ),
         Index("idx_ledger_user_created", "user_id", "created_at"),
@@ -380,6 +382,7 @@ class AuditLog(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     actor_user_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
+    store_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("stores.id", ondelete="SET NULL"))
     actor_kind: Mapped[str] = mapped_column(String(20), nullable=False)
     action: Mapped[str] = mapped_column(String(60), nullable=False)
     entity_type: Mapped[str] = mapped_column(String(40), nullable=False)
@@ -430,9 +433,7 @@ class UserLocation(Base, TimestampMixin, UpdatedAtMixin):
 
     __tablename__ = "user_locations"
 
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
-    )
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     latitude: Mapped[float] = mapped_column(Numeric(9, 6), nullable=False)
     longitude: Mapped[float] = mapped_column(Numeric(9, 6), nullable=False)
     accuracy_meters: Mapped[float | None] = mapped_column(Double)
@@ -441,4 +442,91 @@ class UserLocation(Base, TimestampMixin, UpdatedAtMixin):
     __table_args__ = (
         CheckConstraint("latitude BETWEEN -90 AND 90", name="chk_user_location_latitude"),
         CheckConstraint("longitude BETWEEN -180 AND 180", name="chk_user_location_longitude"),
+    )
+
+
+class Store(Base, TimestampMixin, UpdatedAtMixin):
+    """A store/workspace that scopes admin access and financial reporting."""
+
+    __tablename__ = "stores"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    location: Mapped[str | None] = mapped_column(String(140))
+    status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="active")
+
+    __table_args__ = (
+        CheckConstraint("status IN ('active', 'inactive', 'suspended')", name="chk_stores_status"),
+        Index("idx_stores_status", "status"),
+    )
+
+
+class AdminStoreAssignment(Base, TimestampMixin):
+    """Which stores an admin may access; super admins are global by role."""
+
+    __tablename__ = "admin_store_assignments"
+
+    admin_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    store_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("stores.id", ondelete="CASCADE"), primary_key=True)
+    assigned_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
+    assigned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (Index("idx_admin_store_store", "store_id"),)
+
+
+class StoreAccessHistory(Base):
+    """Tracked store access events; backs firstAccess/lastAccess/visits."""
+
+    __tablename__ = "store_access_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    store_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("stores.id", ondelete="CASCADE"), nullable=False)
+    accessed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (Index("idx_access_history_store_user", "store_id", "user_id", "accessed_at"),)
+
+
+class ReceiptReviewHistory(Base):
+    """Immutable audit of receipt status transitions."""
+
+    __tablename__ = "receipt_review_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    receipt_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("receipts.id", ondelete="CASCADE"), nullable=False)
+    reviewer_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
+    from_status: Mapped[str] = mapped_column(String(20), nullable=False)
+    to_status: Mapped[str] = mapped_column(String(20), nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (Index("idx_review_history_receipt", "receipt_id", "created_at"),)
+
+
+class CashbackTransaction(Base, TimestampMixin):
+    """Store-scoped grant/revoke record; the ledger row is appended atomically."""
+
+    __tablename__ = "cashback_transactions"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
+    store_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("stores.id", ondelete="RESTRICT"), nullable=False)
+    recipient_type: Mapped[str] = mapped_column(String(10), nullable=False)
+    recipient_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    direction: Mapped[str] = mapped_column(String(10), nullable=False)
+    reason: Mapped[str] = mapped_column(String(200), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    source_transaction_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("cashback_transactions.id"))
+    ledger_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    performed_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
+    previous_balance_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    balance_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("recipient_type IN ('user', 'retailer')", name="chk_cashback_tx_recipient"),
+        CheckConstraint("direction IN ('grant', 'revoke')", name="chk_cashback_tx_direction"),
+        CheckConstraint("amount_cents > 0", name="chk_cashback_tx_amount"),
+        Index("idx_cashback_tx_store", "store_id", "created_at"),
+        Index("idx_cashback_tx_recipient", "store_id", "recipient_id", "created_at"),
     )

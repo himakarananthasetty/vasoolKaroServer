@@ -249,7 +249,7 @@ def test_malformed_and_forged_tokens_rejected(client):
 
 
 def test_unauthenticated_blocked_everywhere(client):
-    probes = [
+    probes: list[tuple[str, str, dict | None]] = [
         ("get", "/api/v1/me", None),
         ("get", "/api/v1/wallet/balance", None),
         ("get", "/api/v1/todos", None),

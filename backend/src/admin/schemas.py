@@ -6,6 +6,8 @@ types, financial balances, or security fields.
 
 from __future__ import annotations
 
+import uuid
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
@@ -95,3 +97,7 @@ class AdminTeamReasonIn(_StrictModel):
 
 class AdminTeamNoteIn(_StrictModel):
     note: str | None = Field(default=None, max_length=200)
+
+
+class AdminStoreAssignmentIn(_StrictModel):
+    store_ids: list[uuid.UUID] = Field(max_length=200)

@@ -178,6 +178,7 @@ def test_deactivated_user_token_rejected(client, shopper):
 
     with SessionLocal() as db:
         row = db.get(User, shopper["user"]["id"])
+        assert row is not None
         row.deactivated_at = datetime.now(UTC)
         db.commit()
     r2 = client.get("/api/v1/me", headers=shopper["headers"])
@@ -417,6 +418,8 @@ def test_review_rejection_requires_reason_and_refunds_budget(client):
     assert d.json()["status"] == "REJECTED"
 
     with SessionLocal() as db:
-        assert db.get(Offer, oid).spent_cents == 0
+        offer_row = db.get(Offer, oid)
+        assert offer_row is not None
+        assert offer_row.spent_cents == 0
     b = client.get("/api/v1/wallet/balance", headers=shopper["headers"])
     assert b.json()["available_cents"] == 0

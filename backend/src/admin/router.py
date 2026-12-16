@@ -11,6 +11,7 @@ from src.admin import service
 from src.admin.schemas import (
     AdminCustomerCreateIn,
     AdminRetailerCreateIn,
+    AdminStoreAssignmentIn,
     AdminTeamInviteIn,
     AdminTeamNoteIn,
     AdminTeamReasonIn,
@@ -46,20 +47,24 @@ def dashboard_overview(
 
 @router.get("/admin/reports")
 def list_reports(
+    store_id: uuid.UUID | None = Query(default=None),
     user: User = _admin,
     db: Session = Depends(get_db),
 ):
-    return ok({"items": service.report_catalog()}, message="Reports fetched successfully")
+    reports = [{**report, "store_id": str(store_id) if store_id else None} for report in service.report_catalog()]
+    return ok({"items": reports}, message="Reports fetched successfully")
 
 
 @router.get("/admin/audit-logs")
 def list_audit_logs(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    search: str | None = Query(default=None, max_length=200),
+    store_id: uuid.UUID | None = Query(default=None),
     user: User = _super,
     db: Session = Depends(get_db),
 ):
-    result = service.list_audit_logs(db, page=page, page_size=page_size)
+    result = service.list_audit_logs(db, page=page, page_size=page_size, search=search, store_id=store_id)
     meta = page_meta(page, page_size, result["total"])
     data = {k: v for k, v in result.items() if k not in ("page", "page_size", "total")}
     return ok(data, message="Audit logs fetched successfully", meta=meta)
@@ -424,3 +429,15 @@ def support_status(
     row = service.update_support_status(db, user, request_id, body.status)
     db.commit()
     return SupportOut.model_validate(row)
+
+
+@router.put("/super-admin/admin-team/{member_id}/stores", dependencies=[Depends(csrf_protect)])
+def set_admin_stores(
+    member_id: uuid.UUID,
+    body: AdminStoreAssignmentIn,
+    user: User = _super,
+    db: Session = Depends(get_db),
+):
+    result = service.set_admin_stores(db, user, member_id, body.store_ids)
+    db.commit()
+    return ok(result, message="Store assignments updated successfully")

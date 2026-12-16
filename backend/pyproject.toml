@@ -145,5 +145,9 @@ line-length = 128
 select = ["E", "F", "I", "UP"]
 extend-select = ["UP006", "UP007", "UP035", "UP039", "PLC0415"]
 
+[tool.ruff.lint.per-file-ignores]
+# Contract tests deliberately import modules after patching environment/settings.
+"tests/test_admin_contract.py" = ["PLC0415"]
+
 [tool.ruff.lint.isort]
 known-first-party = ["src"]

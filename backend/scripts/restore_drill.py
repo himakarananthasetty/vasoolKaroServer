@@ -5,20 +5,32 @@ row counts, references, and wallet reconciliation. Use scripts/pg_backup.sh
 (pg_dump) + pg_restore in an environment that has PostgreSQL client tools for
 a physical restore drill. Prints actual results.
 """
+
 from __future__ import annotations
 
 from sqlalchemy import inspect, text
 
 from src.core.db import SessionLocal
 
-CRITICAL = ["users", "user_roles", "offers", "receipts", "wallet_ledger", "payouts", "payout_entries", "audit_log", "system_settings", "sessions"]
+CRITICAL = [
+    "users",
+    "user_roles",
+    "offers",
+    "receipts",
+    "wallet_ledger",
+    "payouts",
+    "payout_entries",
+    "audit_log",
+    "system_settings",
+    "sessions",
+]
 
 
 def main() -> int:
     with SessionLocal() as db:
         db.execute(text("DROP SCHEMA IF EXISTS drill CASCADE"))
         db.execute(text("CREATE SCHEMA drill"))
-        insp = inspect(db.bind)
+        insp = inspect(db.get_bind())
         results = {}
         for t in CRITICAL:
             cols = [c["name"] for c in insp.get_columns(t)]
@@ -33,20 +45,32 @@ def main() -> int:
                     db.execute(text(f'INSERT INTO drill."{t}" ({collist}) VALUES ({placeholders})'), params)  # noqa: S608
             orig = db.execute(text(f'SELECT count(*) FROM public."{t}"')).scalar()  # noqa: S608
             restored = db.execute(text(f'SELECT count(*) FROM drill."{t}"')).scalar()  # noqa: S608
-            results[t] = {"original": int(orig), "restored": int(restored), "match": int(orig) == int(restored)}
+            original_count, restored_count = int(orig or 0), int(restored or 0)
+            results[t] = {
+                "original": original_count,
+                "restored": restored_count,
+                "match": original_count == restored_count,
+            }
 
         # wallet reconciliation: sum per user matches
-        wallet_ok = db.execute(
-            text(
-                "SELECT count(*) FROM (SELECT user_id, sum(amount_cents) s FROM public.wallet_ledger GROUP BY user_id) a "
-                "JOIN (SELECT user_id, sum(amount_cents) s FROM drill.wallet_ledger GROUP BY user_id) b USING(user_id) WHERE a.s <> b.s"
-            )
-        ).scalar() == 0
+        wallet_ok = (
+            db.execute(
+                text(
+                    "SELECT count(*) FROM (SELECT user_id, sum(amount_cents) s FROM public.wallet_ledger GROUP BY user_id) a "
+                    "JOIN (SELECT user_id, sum(amount_cents) s FROM drill.wallet_ledger GROUP BY user_id) b "
+                    "USING(user_id) WHERE a.s <> b.s"
+                )
+            ).scalar()
+            == 0
+        )
 
         # referential checks on restored copy
-        fk_ok = db.execute(
-            text("SELECT count(*) FROM drill.wallet_ledger l LEFT JOIN drill.users u ON u.id=l.user_id WHERE u.id IS NULL")
-        ).scalar() == 0
+        fk_ok = (
+            db.execute(
+                text("SELECT count(*) FROM drill.wallet_ledger l LEFT JOIN drill.users u ON u.id=l.user_id WHERE u.id IS NULL")
+            ).scalar()
+            == 0
+        )
 
         print("tables:", results)
         print("wallet_reconciliation:", wallet_ok, "wallet_fk_ok:", fk_ok)

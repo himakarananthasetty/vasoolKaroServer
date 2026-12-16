@@ -394,11 +394,14 @@ def test_account_deletion_idempotent_and_locked(client):
     uid = r.json()["user"]["id"]
     with SessionLocal() as db:
         u = db.get(User, uid)
+        assert u is not None
         delete_account(db, u)
         db.commit()
         # second delete -> blocked, not partial
         try:
-            delete_account(db, db.get(User, uid))
+            again = db.get(User, uid)
+            assert again is not None
+            delete_account(db, again)
             db.commit()
             raise AssertionError("expected DeleteBlocked")
         except DeleteBlocked:
@@ -472,9 +475,7 @@ def test_admin_team_pagination_search_and_actions(client):
     assert created.status_code == 201, created.text
     member_id = created.json()["data"]["id"]
 
-    listed = client.get(
-        "/api/v1/super-admin/admin-team", headers=h, params={"page": 1, "page_size": 10, "search": email}
-    )
+    listed = client.get("/api/v1/super-admin/admin-team", headers=h, params={"page": 1, "page_size": 10, "search": email})
     assert listed.status_code == 200, listed.text
     body = listed.json()
     assert body["success"] is True

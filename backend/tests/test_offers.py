@@ -80,6 +80,7 @@ def test_budget_cannot_drop_below_spent(client, retailer, offer):
     # offer has spent_cents=0 here; simulate committed spend directly
     with SessionLocal() as db:
         row = db.get(Offer, offer["id"])
+        assert row is not None
         row.spent_cents = 500
         db.commit()
     r = client.patch(

@@ -10,7 +10,7 @@ ENUMS = {
     "user_account_type": ["shopper", "retailer"],
     "user_role": ["shopper", "retailer", "admin", "super_admin"],
     "receipt_status": ["SUBMITTED", "REVIEWING", "APPROVED", "PAID", "REJECTED", "REVERSED"],
-    "ledger_entry_type": ["RECEIPT_CASHBACK", "REFERRAL_BONUS", "REVERSAL"],
+    "ledger_entry_type": ["RECEIPT_CASHBACK", "REFERRAL_BONUS", "REVERSAL", "STORE_GRANT", "STORE_REVOKE"],
     "payout_method": ["UPI", "CASH"],
     "payout_status": ["REQUESTED", "PAID", "CANCELLED"],
     "referral_reason": ["INVITE_ACCEPTED", "INVITE_SENT"],

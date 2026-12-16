@@ -1,0 +1,135 @@
+"""Store-scoped receipts, review decisions and review history (spec section 10)."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import date
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session
+
+from src.admin.service import ReviewDecisionIn, decide_review
+from src.auth.dependencies import csrf_protect
+from src.common.envelope import ok, page_meta
+from src.core.db import get_db
+from src.core.errors import NotFound
+from src.db.models import Offer, Receipt, ReceiptReviewHistory, User
+from src.stores.dependencies import AdminUserDep, StoreScopeDep
+
+router = APIRouter(prefix="/stores/{store_id}/receipts", tags=["store-receipts"])
+
+
+def _item(db: Session, receipt: Receipt) -> dict:
+    customer = db.get(User, receipt.user_id)
+    offer = db.get(Offer, receipt.offer_id)
+    return {
+        "id": str(receipt.id),
+        "customer": (customer.full_name or customer.email) if customer else "",
+        "merchant": receipt.merchant_name,
+        "offer": offer.title if offer else "",
+        "amountCents": receipt.total_cents,
+        "cashbackCents": receipt.cashback_cents,
+        "submitted": receipt.submitted_at.strftime("%d %b %Y, %H:%M") if receipt.submitted_at else "",
+        "status": receipt.status.lower(),
+    }
+
+
+def _scoped_receipt(db: Session, store_id: uuid.UUID, receipt_id: uuid.UUID) -> Receipt:
+    receipt: Receipt | None = db.scalar(select(Receipt).where(Receipt.id == receipt_id, Receipt.store_id == store_id))
+    if receipt is None:
+        raise NotFound("Receipt not found in this store.")
+    return receipt
+
+
+@router.get("")
+def list_store_receipts(
+    store: StoreScopeDep,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    search: str = Query(default=""),
+    status: str | None = Query(default=None),
+    start_date: date | None = Query(default=None),
+    end_date: date | None = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    stmt = select(Receipt).where(Receipt.store_id == store.id)
+    if status:
+        stmt = stmt.where(Receipt.status == status.upper())
+    if start_date:
+        stmt = stmt.where(Receipt.purchase_date >= start_date)
+    if end_date:
+        stmt = stmt.where(Receipt.purchase_date <= end_date)
+    if search.strip():
+        like = f"%{search.strip()}%"
+        stmt = stmt.where(or_(Receipt.merchant_name.ilike(like), Receipt.receipt_number.ilike(like)))
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = db.scalars(stmt.order_by(Receipt.submitted_at.desc()).offset((page - 1) * page_size).limit(page_size)).all()
+    return ok(
+        {"items": [_item(db, r) for r in rows], "total": int(total)},
+        meta=page_meta(page, page_size, int(total)),
+    )
+
+
+@router.get("/{receipt_id}")
+def get_store_receipt(receipt_id: uuid.UUID, store: StoreScopeDep, db: Session = Depends(get_db)):
+    receipt = _scoped_receipt(db, store.id, receipt_id)
+    item = _item(db, receipt)
+    item["rejection_reason"] = receipt.rejection_reason
+    return ok(item)
+
+
+@router.get("/{receipt_id}/image")
+def get_store_receipt_image(receipt_id: uuid.UUID, store: StoreScopeDep, db: Session = Depends(get_db)):
+    """Receipt images are not stored yet; fail honestly instead of inventing one."""
+    _scoped_receipt(db, store.id, receipt_id)
+    raise NotFound("Receipt image is not available.")
+
+
+@router.get("/{receipt_id}/history")
+def get_store_receipt_history(receipt_id: uuid.UUID, store: StoreScopeDep, db: Session = Depends(get_db)):
+    _scoped_receipt(db, store.id, receipt_id)
+    rows = db.scalars(
+        select(ReceiptReviewHistory)
+        .where(ReceiptReviewHistory.receipt_id == receipt_id)
+        .order_by(ReceiptReviewHistory.created_at.desc())
+    ).all()
+    items = [
+        {
+            "id": str(row.id),
+            "fromStatus": row.from_status.lower(),
+            "toStatus": row.to_status.lower(),
+            "reason": row.reason or "",
+            "reviewerId": str(row.reviewer_id) if row.reviewer_id else "",
+            "time": row.created_at.strftime("%d %b %Y, %H:%M"),
+        }
+        for row in rows
+    ]
+    return ok({"items": items, "total": len(items)})
+
+
+@router.post("/{receipt_id}/review", dependencies=[Depends(csrf_protect)])
+def review_store_receipt(
+    receipt_id: uuid.UUID,
+    body: ReviewDecisionIn,
+    store: StoreScopeDep,
+    user: AdminUserDep,
+    db: Session = Depends(get_db),
+):
+    before = _scoped_receipt(db, store.id, receipt_id)
+    from_status = before.status
+    receipt = decide_review(db, user, receipt_id, body.approve, body.reason)
+    db.add(
+        ReceiptReviewHistory(
+            receipt_id=receipt.id,
+            reviewer_id=user.id,
+            from_status=from_status,
+            to_status=receipt.status,
+            reason=body.reason,
+        )
+    )
+    db.commit()
+    return ok(
+        {"id": str(receipt.id), "status": receipt.status.lower(), "rejection_reason": receipt.rejection_reason},
+        message="Receipt review recorded successfully",
+    )

@@ -14,11 +14,13 @@ from src.auth.service import register_user, request_password_reset, revoke_all_s
 from src.common.email import send_recovery_email
 from src.core.errors import Conflict, Forbidden, NotFound, PayoutNotRequested, ReferenceInUse, ValidationError
 from src.db.models import (
+    AdminStoreAssignment,
     AuditLog,
     Offer,
     Payout,
     PayoutEntry,
     Receipt,
+    Store,
     SupportRequest,
     SystemSetting,
     User,
@@ -857,6 +859,16 @@ def list_admin_team(
     )
     actor_ids = list({v for v in invite_actor_ids.values() if v is not None})
     actors = {u.id: u for u in db.scalars(select(User).where(User.id.in_(actor_ids))).all()} if actor_ids else {}
+    # Store assignments for the team screen; empty means global/unassigned.
+    assignments: dict[uuid.UUID, list[dict]] = {i: [] for i in ids}
+    if ids:
+        assignment_rows = db.execute(
+            select(AdminStoreAssignment.admin_id, Store.id, Store.name)
+            .join(Store, Store.id == AdminStoreAssignment.store_id)
+            .where(AdminStoreAssignment.admin_id.in_(ids))
+        ).all()
+        for admin_id, store_id, store_name in assignment_rows:
+            assignments.setdefault(admin_id, []).append({"id": str(store_id), "name": store_name})
 
     items = []
     for u in rows:
@@ -881,6 +893,7 @@ def list_admin_team(
                 "invitedBy": (actor.full_name or actor.email) if actor is not None else "",
                 "lastActive": _fmt_dt(last_active.get(u.id)) or _fmt_dt(u.created_at),
                 "tone": _tone_for(str(u.id)),
+                "stores": assignments.get(u.id, []),
             }
         )
     return {"items": items, "page": page, "page_size": page_size, "total": int(total)}
@@ -1574,6 +1587,8 @@ def _audit_out_list(db: Session, items: list[AuditLog]) -> list[dict]:
         actor = actors.get(a.actor_user_id) if a.actor_user_id else None
         out.append(
             {
+                "id": str(a.id),
+                "store_id": str(a.store_id) if a.store_id else None,
                 "actor": actor.full_name if actor and actor.full_name else (actor.email if actor else "System"),
                 "action": a.action,
                 "actionLabel": _ACTION_LABELS.get(a.action, a.action),
@@ -1588,16 +1603,29 @@ def _audit_out_list(db: Session, items: list[AuditLog]) -> list[dict]:
     return out
 
 
-def list_audit_logs(db: Session, *, page: int, page_size: int) -> dict:
-    total = db.scalar(select(func.count()).select_from(AuditLog)) or 0
-    rows = db.scalars(
-        select(AuditLog).order_by(AuditLog.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
-    ).all()
+def list_audit_logs(
+    db: Session,
+    *,
+    page: int,
+    page_size: int,
+    search: str | None = None,
+    store_id: uuid.UUID | None = None,
+) -> dict:
+    base = select(AuditLog)
+    if store_id is not None:
+        base = base.where(AuditLog.store_id == store_id)
+    if search and search.strip():
+        like = f"%{search.strip()}%"
+        base = base.where(or_(AuditLog.action.ilike(like), AuditLog.entity_id.ilike(like), AuditLog.entity_type.ilike(like)))
+    total = db.scalar(select(func.count()).select_from(base.subquery())) or 0
+    rows = db.scalars(base.order_by(AuditLog.created_at.desc()).offset((page - 1) * page_size).limit(page_size)).all()
 
     now = datetime.now(UTC)
     month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    events_this_month = db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.created_at >= month_start)) or 0
-    attributed = db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.actor_user_id.is_not(None))) or 0
+    events_this_month = (
+        db.scalar(select(func.count()).select_from(base.where(AuditLog.created_at >= month_start).subquery())) or 0
+    )
+    attributed = db.scalar(select(func.count()).select_from(base.where(AuditLog.actor_user_id.is_not(None)).subquery())) or 0
     attributed_percent = int(round(100.0 * int(attributed) / int(total))) if total else 100
 
     return {
@@ -1664,3 +1692,41 @@ def update_support_status(db: Session, admin: User, request_id: uuid.UUID, statu
     audit(db, admin, "support.status", "support_request", str(row.id), {"status": status})
     db.flush()
     return row
+
+
+def set_admin_stores(db: Session, actor: User, member_id: uuid.UUID, store_ids: list[uuid.UUID]) -> dict:
+    """Replace an admin's store assignments (super-admin only, enforced by the router)."""
+    member = db.get(User, member_id)
+    if member is None or member.deleted_at is not None:
+        raise NotFound("Admin not found.")
+    member_roles = db.scalars(select(UserRole.role).where(UserRole.user_id == member_id)).all()
+    if "super_admin" in member_roles:
+        return {"store_ids": [], "ignored": True}  # super admins are global by role
+
+    unique_ids = list(dict.fromkeys(store_ids))
+    found = set(db.scalars(select(Store.id).where(Store.id.in_(unique_ids))).all()) if unique_ids else set()
+    missing = [str(i) for i in unique_ids if i not in found]
+    if missing:
+        raise ValidationError(f"Unknown store ids: {', '.join(missing[:3])}")
+
+    existing = set(db.scalars(select(AdminStoreAssignment.store_id).where(AdminStoreAssignment.admin_id == member_id)).all())
+    desired = set(unique_ids)
+    added, removed = sorted(desired - existing), sorted(existing - desired)
+    if removed:
+        db.execute(
+            delete(AdminStoreAssignment).where(
+                AdminStoreAssignment.admin_id == member_id, AdminStoreAssignment.store_id.in_(removed)
+            )
+        )
+    for store_id in added:
+        db.add(AdminStoreAssignment(admin_id=member_id, store_id=store_id, assigned_by=actor.id))
+    audit(
+        db,
+        actor,
+        "admin.team.store_assignment",
+        "user",
+        str(member_id),
+        {"added": [str(i) for i in added], "removed": [str(i) for i in removed]},
+    )
+    db.flush()
+    return {"store_ids": [str(i) for i in unique_ids], "ignored": False}

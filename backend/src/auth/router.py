@@ -161,6 +161,7 @@ def password_change(
     db.commit()
 
 
+@router.post("/password/forgot", status_code=202)
 @router.post("/password/recovery", status_code=202)
 def password_recovery(body: PasswordRecoveryIn, request: Request, db: Session = Depends(get_db)):
     check_rate_limit(
@@ -178,6 +179,7 @@ def password_recovery(body: PasswordRecoveryIn, request: Request, db: Session = 
     return {"ok": True}
 
 
+@router.post("/password/reset", status_code=204)
 @router.post("/password/recovery/confirm", status_code=204)
 def password_recovery_confirm(body: PasswordRecoveryConfirmIn, db: Session = Depends(get_db)):
     service.confirm_password_reset(db, body.token, body.new_password)
