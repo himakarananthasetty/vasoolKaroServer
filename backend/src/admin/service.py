@@ -1243,6 +1243,10 @@ def decide_review(db: Session, admin: User, receipt_id: uuid.UUID, approve: bool
             offer_row.spent_cents = max(0, offer_row.spent_cents - receipt.cashback_cents)
         audit(db, admin, "receipt.review_reject", "receipt", str(receipt.id), {"reason": reason})
     db.flush()
+    from src.claims.service import notify_receipt_decision  # noqa: PLC0415 (avoids import cycle)
+
+    notify_receipt_decision(db, receipt.user_id, receipt)
+    db.flush()
     return receipt
 
 

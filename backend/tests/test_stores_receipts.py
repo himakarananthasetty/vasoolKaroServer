@@ -5,8 +5,10 @@ from __future__ import annotations
 import uuid as _uuid
 from datetime import UTC, datetime
 
+from sqlalchemy import select
+
 from src.core.db import SessionLocal
-from src.db.models import Receipt, WalletLedger
+from src.db.models import Notification, Receipt, WalletLedger
 from tests.test_stores_foundation import _staff, _store
 
 
@@ -65,6 +67,10 @@ def test_store_receipt_list_detail_image_and_history(client, shopper, offer):
 
     with SessionLocal() as db:
         assert db.query(WalletLedger).filter_by(source_id=receipt_id).count() == 1
+        note = db.scalar(select(Notification).where(Notification.receipt_id == receipt_id))
+        assert note is not None
+        assert note.kind == "RECEIPT_APPROVED"
+        assert note.user_id == uid
 
 
 def test_store_receipt_requires_scope(client, shopper, offer):

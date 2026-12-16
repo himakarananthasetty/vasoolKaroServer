@@ -254,6 +254,13 @@ def _friendly_duplicate(db: Session, user: User, offer: Offer, body: ReceiptSubm
     return receipt
 
 
+def notify_receipt_decision(db: Session, user_id: uuid.UUID, receipt: Receipt) -> None:
+    """Create the in-app notification and attempt push after an admin decision."""
+    user = db.get(User, user_id)
+    if user is not None:
+        _notify(db, user, receipt)
+
+
 def _notify(db: Session, user: User, receipt: Receipt) -> None:
     if not user.notify_receipts:
         return
