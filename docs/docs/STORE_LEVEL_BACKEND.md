@@ -69,14 +69,15 @@ push dispatch (same path as the shopper-facing claim flow).
 
 Request bodies (`extra="forbid"`):
 
-- Grant: `{amount_cents, reason, idempotency_key}` — `amount_cents` 1..100,000,000,
+- Grant: `{amountCents, reason, idempotency_key}` — `amountCents` 1..100,000,000,
   `reason` 3..200 chars, `idempotency_key` 8..64 chars.
-- Revoke: `{amount_cents, source_transaction_id, reason, idempotency_key}`.
+- Revoke: `{amountCents, source_transaction_id, reason, idempotency_key}`.
 
 Guarantees:
 
-- Replaying the same `idempotency_key` returns the original transaction without
-  writing another ledger row or audit entry.
+- Replaying the same `idempotency_key` with the same payload returns the original
+  transaction without writing another ledger row or audit entry; reusing a key
+  with a different payload returns `409`.
 - Per recipient + store advisory transaction lock serializes concurrent writes;
   the unique `idempotency_key` constraint is the final concurrency guard.
 - A revoke must reference a grant for the same store and recipient, cannot
@@ -123,17 +124,22 @@ Guarantees:
 ## Known limitations / follow-ups
 
 - Receipt image storage does not exist; the image endpoint returns a clear 404.
-- Retailer counts on store cards/dashboard are `0` because there is no explicit
-  store-retailer relationship; retailers are derived from store receipts.
-- Dashboard time-series, cashback goal/target, `eligibleUsers`, and
-  `summary.byUser`/`byRetailer` are placeholder empty/zero values until the
-  reporting definitions are finalized.
+- Store counts, offer status splits, activity series and recent audit activity
+  are computed from `receipts.store_id` and the store's offers/retailers; there
+  is still no explicit `stores ↔ offers/retailers` table, so offers/retailers
+  only appear once a store-scoped receipt references them. Shopper claims do not
+  yet set `store_id` on receipts automatically (no mapping exists from an offer
+  to a store), so store data must currently be seeded/attributed explicitly.
+- `summary.byUser`/`byRetailer` return the top 20 recipients derived from
+  `cashback_transactions`; `eligibleUsers`, offer `approvalRate`, and receipt
+  images remain placeholders/unsupported.
 - Store creation/editing UI/API is not included; stores are provisioned directly
   in the database (or by a future super-admin route).
 
 ## Verification
 
-- 131 passed (`python -m pytest tests -q`), including 13 store-level tests.
+- 133 passed (`python -m pytest tests -q`), including 15 store-level tests
+  (payload contract, idempotency conflict, cookie+CSRF mutation, dashboard shapes).
 - `ruff check`, `ruff format --check`, and `mypy src scripts migrations tests` clean.
 - Fresh `alembic upgrade head`, `alembic downgrade 0007`, and re-upgrade verified
   against a disposable PostgreSQL 14 database.

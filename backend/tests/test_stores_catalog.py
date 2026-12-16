@@ -65,7 +65,8 @@ def test_store_offers_retailers_payouts_and_scoped_audit(client, shopper, offer,
 
     offers = client.get(f"/api/v1/stores/{store_id}/offers", headers=super_admin["headers"])
     assert offers.status_code == 200, offers.text
-    assert any(item["id"] == offer["id"] for item in offers.json()["data"]["items"])
+    offer_item = next(item for item in offers.json()["data"]["items"] if item["id"] == offer["id"])
+    assert offer_item["active"] is True
 
     detail = client.get(f"/api/v1/stores/{store_id}/offers/{offer['id']}", headers=super_admin["headers"])
     assert detail.status_code == 200
@@ -77,15 +78,30 @@ def test_store_offers_retailers_payouts_and_scoped_audit(client, shopper, offer,
     )
     assert toggled.status_code == 200, toggled.text
     assert toggled.json()["data"]["status"] in ("expired", "pending", "active")
+    assert toggled.json()["data"]["active"] is False
 
     retailers = client.get(f"/api/v1/stores/{store_id}/retailers", headers=super_admin["headers"])
     assert retailers.status_code == 200
-    assert any(item["id"] == retailer["user"]["id"] for item in retailers.json()["data"]["items"])
+    retailer_item = next(item for item in retailers.json()["data"]["items"] if item["id"] == retailer["user"]["id"])
+    assert retailer_item["initials"] == "TS"
+    assert retailer_item["contact"] == retailer["user"]["email"]
+    assert isinstance(retailer_item["cashbackIssuedCents"], int)
+    assert isinstance(retailer_item["cashbackBalanceCents"], int)
 
     retailer_detail = client.get(
         f"/api/v1/stores/{store_id}/retailers/{retailer['user']['id']}", headers=super_admin["headers"]
     )
     assert retailer_detail.status_code == 200
+
+    dashboard = client.get(f"/api/v1/stores/{store_id}/dashboard", headers=super_admin["headers"])
+    assert dashboard.status_code == 200
+    dash = dashboard.json()["data"]
+    assert dash["retailerCount"] == 1
+    assert dash["userCount"] == 1
+    assert dash["offers"]["active"] + dash["offers"]["inactive"] == 1
+    assert dash["receiptBreakdown"]["submitted"] == 1
+    assert len(dash["activitySeries"]) == 7
+    assert dash["recentActivity"]
 
     payouts = client.get(f"/api/v1/stores/{store_id}/payouts", headers=super_admin["headers"])
     assert payouts.status_code == 200

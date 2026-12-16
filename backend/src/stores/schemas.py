@@ -12,7 +12,7 @@ class _StrictModel(BaseModel):
 
 
 class CashbackGrantIn(_StrictModel):
-    amount_cents: int = Field(gt=0, le=100_000_000)
+    amountCents: int = Field(gt=0, le=100_000_000)
     reason: str = Field(min_length=3, max_length=200)
     idempotency_key: str = Field(min_length=8, max_length=64)
 
@@ -23,7 +23,7 @@ class CashbackGrantIn(_StrictModel):
 
 
 class CashbackRevokeIn(_StrictModel):
-    amount_cents: int = Field(gt=0, le=100_000_000)
+    amountCents: int = Field(gt=0, le=100_000_000)
     source_transaction_id: uuid.UUID
     reason: str = Field(min_length=3, max_length=200)
     idempotency_key: str = Field(min_length=8, max_length=64)

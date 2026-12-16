@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, date, datetime, time, timedelta
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
@@ -35,6 +36,8 @@ def cashback_transactions(
     user_id: uuid.UUID | None = Query(default=None),
     retailer_id: uuid.UUID | None = Query(default=None),
     type: str | None = Query(default=None),
+    start_date: date | None = Query(default=None),
+    end_date: date | None = Query(default=None),
     db: Session = Depends(get_db),
 ):
     stmt = select(CashbackTransaction).where(CashbackTransaction.store_id == store.id)
@@ -42,7 +45,11 @@ def cashback_transactions(
         stmt = stmt.where(CashbackTransaction.recipient_id == (user_id or retailer_id))
         stmt = stmt.where(CashbackTransaction.recipient_type == ("retailer" if retailer_id else "user"))
     if type:
-        stmt = stmt.where(CashbackTransaction.direction == type)
+        stmt = stmt.where(CashbackTransaction.direction == type.strip().lower())
+    if start_date:
+        stmt = stmt.where(CashbackTransaction.created_at >= datetime.combine(start_date, time.min, tzinfo=UTC))
+    if end_date:
+        stmt = stmt.where(CashbackTransaction.created_at < datetime.combine(end_date + timedelta(days=1), time.min, tzinfo=UTC))
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = db.scalars(
         stmt.order_by(CashbackTransaction.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
@@ -83,7 +90,7 @@ def grant_user_cashback(
     db: Session = Depends(get_db),
 ):
     _recipient(db, "user", user_id)
-    tx = cashback_service.grant(db, actor, store.id, "user", user_id, body.amount_cents, body.reason, body.idempotency_key)
+    tx = cashback_service.grant(db, actor, store.id, "user", user_id, body.amountCents, body.reason, body.idempotency_key)
     db.commit()
     return ok(tx, message="Cashback granted successfully")
 
@@ -103,7 +110,7 @@ def revoke_user_cashback(
         store.id,
         "user",
         user_id,
-        body.amount_cents,
+        body.amountCents,
         body.source_transaction_id,
         body.reason,
         body.idempotency_key,
@@ -122,7 +129,7 @@ def grant_retailer_cashback(
 ):
     _recipient(db, "retailer", retailer_id)
     tx = cashback_service.grant(
-        db, actor, store.id, "retailer", retailer_id, body.amount_cents, body.reason, body.idempotency_key
+        db, actor, store.id, "retailer", retailer_id, body.amountCents, body.reason, body.idempotency_key
     )
     db.commit()
     return ok(tx, message="Cashback granted successfully")
@@ -143,7 +150,7 @@ def revoke_retailer_cashback(
         store.id,
         "retailer",
         retailer_id,
-        body.amount_cents,
+        body.amountCents,
         body.source_transaction_id,
         body.reason,
         body.idempotency_key,

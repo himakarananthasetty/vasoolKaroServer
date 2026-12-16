@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
@@ -71,14 +72,62 @@ def _lock(db: Session, store_id: uuid.UUID, recipient_type: str, recipient_id: u
     )
 
 
-def _replay_or_conflict(db: Session, key: str) -> dict:
+def _replay(
+    db: Session,
+    tx: CashbackTransaction,
+    *,
+    store_id: uuid.UUID,
+    recipient_type: str,
+    recipient_id: uuid.UUID,
+    amount_cents: int,
+    direction: str,
+    reason: str,
+    source_transaction_id: uuid.UUID | None = None,
+) -> dict:
+    """Return the original response for an identical replay; 409 on payload mismatch."""
+    same_payload = (
+        tx.store_id == store_id
+        and tx.recipient_type == recipient_type
+        and tx.recipient_id == recipient_id
+        and tx.amount_cents == amount_cents
+        and tx.direction == direction
+        and tx.reason == reason
+        and (direction != "revoke" or tx.source_transaction_id == source_transaction_id)
+    )
+    if not same_payload:
+        raise Conflict("Idempotency key was already used with a different payload.")
+    return tx_item(db, tx)
+
+
+def _replay_or_conflict(
+    db: Session,
+    key: str,
+    *,
+    store_id: uuid.UUID,
+    recipient_type: str,
+    recipient_id: uuid.UUID,
+    amount_cents: int,
+    direction: str,
+    reason: str,
+    source_transaction_id: uuid.UUID | None = None,
+) -> dict:
     """After a unique violation: return the winner of the race, or fail loudly."""
     db.rollback()
     db.begin()
     original = _by_key(db, key)
     if original is None:
         raise Conflict("Idempotency key conflict.")
-    return tx_item(db, original)
+    return _replay(
+        db,
+        original,
+        store_id=store_id,
+        recipient_type=recipient_type,
+        recipient_id=recipient_id,
+        amount_cents=amount_cents,
+        direction=direction,
+        reason=reason,
+        source_transaction_id=source_transaction_id,
+    )
 
 
 def grant(
@@ -95,7 +144,16 @@ def grant(
         raise ValidationError("recipient_type must be user or retailer.")
     replay = _by_key(db, idempotency_key)
     if replay is not None:
-        return tx_item(db, replay)
+        return _replay(
+            db,
+            replay,
+            store_id=store_id,
+            recipient_type=recipient_type,
+            recipient_id=recipient_id,
+            amount_cents=amount_cents,
+            direction="grant",
+            reason=reason,
+        )
 
     recipient = db.get(User, recipient_id)
     if recipient is None or recipient.deleted_at is not None:
@@ -104,7 +162,16 @@ def grant(
     _lock(db, store_id, recipient_type, recipient_id)
     replay = _by_key(db, idempotency_key)
     if replay is not None:
-        return tx_item(db, replay)
+        return _replay(
+            db,
+            replay,
+            store_id=store_id,
+            recipient_type=recipient_type,
+            recipient_id=recipient_id,
+            amount_cents=amount_cents,
+            direction="grant",
+            reason=reason,
+        )
 
     before = _balance(db, store_id, recipient_id)
     ledger = WalletLedger(
@@ -138,7 +205,16 @@ def grant(
     try:
         db.flush()
     except IntegrityError:
-        return _replay_or_conflict(db, idempotency_key)
+        return _replay_or_conflict(
+            db,
+            idempotency_key,
+            store_id=store_id,
+            recipient_type=recipient_type,
+            recipient_id=recipient_id,
+            amount_cents=amount_cents,
+            direction="grant",
+            reason=reason,
+        )
     return tx_item(db, tx)
 
 
@@ -155,7 +231,17 @@ def revoke(
 ) -> dict:
     replay = _by_key(db, idempotency_key)
     if replay is not None:
-        return tx_item(db, replay)
+        return _replay(
+            db,
+            replay,
+            store_id=store_id,
+            recipient_type=recipient_type,
+            recipient_id=recipient_id,
+            amount_cents=amount_cents,
+            direction="revoke",
+            reason=reason,
+            source_transaction_id=source_transaction_id,
+        )
 
     source = db.get(CashbackTransaction, source_transaction_id)
     if (
@@ -170,13 +256,23 @@ def revoke(
     _lock(db, store_id, recipient_type, recipient_id)
     replay = _by_key(db, idempotency_key)
     if replay is not None:
-        return tx_item(db, replay)
+        return _replay(
+            db,
+            replay,
+            store_id=store_id,
+            recipient_type=recipient_type,
+            recipient_id=recipient_id,
+            amount_cents=amount_cents,
+            direction="revoke",
+            reason=reason,
+            source_transaction_id=source_transaction_id,
+        )
 
     before = _balance(db, store_id, recipient_id)
-    if before < amount_cents:
-        raise Conflict("Insufficient available balance for this reversal.")
     if amount_cents > source.amount_cents:
         raise ValidationError("Revoke amount cannot exceed the original grant.")
+    if before < amount_cents:
+        raise Conflict("Insufficient available balance for this reversal.")
 
     ledger = WalletLedger(
         id=uuid.uuid4(),
@@ -219,20 +315,58 @@ def revoke(
     try:
         db.flush()
     except IntegrityError:
-        return _replay_or_conflict(db, idempotency_key)
+        return _replay_or_conflict(
+            db,
+            idempotency_key,
+            store_id=store_id,
+            recipient_type=recipient_type,
+            recipient_id=recipient_id,
+            amount_cents=amount_cents,
+            direction="revoke",
+            reason=reason,
+            source_transaction_id=source_transaction_id,
+        )
     return tx_item(db, tx)
 
 
 def summary(db: Session, store_id: uuid.UUID) -> dict:
+    from src.stores.metrics import cashback_totals  # noqa: PLC0415 (avoids import cycle)
+
     rows = db.scalars(select(CashbackTransaction).where(CashbackTransaction.store_id == store_id)).all()
-    grants = sum(r.amount_cents for r in rows if r.direction == "grant")
-    revokes = sum(r.amount_cents for r in rows if r.direction == "revoke")
+    totals: dict[tuple[str, uuid.UUID], dict[str, int]] = {}
+    for tx in rows:
+        key = (tx.recipient_type, tx.recipient_id)
+        bucket = totals.setdefault(key, {"granted": 0, "revoked": 0})
+        if tx.direction == "grant":
+            bucket["granted"] += tx.amount_cents
+        else:
+            bucket["revoked"] += tx.amount_cents
+
+    def _party_rows(recipient_type: str) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        for (kind, recipient_id), sums in totals.items():
+            if kind != recipient_type:
+                continue
+            user = db.get(User, recipient_id)
+            entry: dict[str, Any] = {
+                "name": (user.business_name or user.full_name or user.email) if user else "",
+                "grantedCents": sums["granted"],
+                "balanceCents": sums["granted"] - sums["revoked"],
+            }
+            if recipient_type == "user":
+                entry["userId"] = str(recipient_id)
+            else:
+                entry["retailerId"] = str(recipient_id)
+            items.append(entry)
+        return sorted(items, key=lambda item: int(item["grantedCents"]), reverse=True)[:20]
+
+    ledger_totals = cashback_totals(db, store_id)
     return {
-        "totalIssuedCents": grants,
-        "pendingCents": 0,
-        "availableCents": grants - revokes,
-        "redeemedCents": 0,
-        "revokedCents": revokes,
-        "byUser": [],
-        "byRetailer": [],
+        "totalIssuedCents": ledger_totals["grantedCents"],
+        "pendingCents": ledger_totals["pendingCents"],
+        "availableCents": ledger_totals["availableCents"],
+        "redeemedCents": ledger_totals["redeemedCents"],
+        "revokedCents": ledger_totals["revokedCents"],
+        "byUser": _party_rows("user"),
+        "byRetailer": _party_rows("retailer"),
     }
