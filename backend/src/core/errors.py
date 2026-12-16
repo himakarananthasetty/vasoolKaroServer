@@ -160,3 +160,19 @@ class DeleteBlocked(Conflict):
 
     def __init__(self, reason: str) -> None:
         super().__init__(self.message, reason=reason)
+
+
+class ReportValidationError(ApiError):
+    status_code = 422
+    code = "validation_error"
+    message = "Invalid request."
+
+
+class ReportStoreAccessDenied(Forbidden):
+    code = "store_access_denied"
+    message = "You do not have permission to access this store."
+
+
+class ReportExportTooLarge(ReportValidationError):
+    code = "export_too_large"
+    message = "Export is limited to 50,000 rows. Narrow the date range and try again."
