@@ -9,10 +9,12 @@ from sqlalchemy import (
     CheckConstraint,
     Date,
     DateTime,
+    Double,
     Enum,
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     SmallInteger,
     String,
     Text,
@@ -417,4 +419,26 @@ class OfferActivation(Base, TimestampMixin):
     __table_args__ = (
         UniqueConstraint("user_id", "offer_id", name="uq_offer_activation_user_offer"),
         Index("idx_offer_activation_user_created", "user_id", "created_at"),
+    )
+
+
+class UserLocation(Base, TimestampMixin, UpdatedAtMixin):
+    """Latest saved device position, one row per user (POST /me/location).
+
+    Private to its owner: no list/read endpoint exposes other users' rows.
+    """
+
+    __tablename__ = "user_locations"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    latitude: Mapped[float] = mapped_column(Numeric(9, 6), nullable=False)
+    longitude: Mapped[float] = mapped_column(Numeric(9, 6), nullable=False)
+    accuracy_meters: Mapped[float | None] = mapped_column(Double)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("latitude BETWEEN -90 AND 90", name="chk_user_location_latitude"),
+        CheckConstraint("longitude BETWEEN -180 AND 180", name="chk_user_location_longitude"),
     )

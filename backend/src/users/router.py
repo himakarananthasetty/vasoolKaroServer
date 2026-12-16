@@ -15,7 +15,7 @@ from src.core.db import get_db
 from src.core.errors import ValidationError
 from src.db.models import User, UserRole
 from src.users import service
-from src.users.schemas import ProfileOut, ProfileUpdateIn
+from src.users.schemas import ProfileOut, ProfileUpdateIn, UserLocationIn
 
 router = APIRouter(tags=["me"])
 
@@ -29,6 +29,38 @@ def get_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)
     profile.role = admin_level or (roles[0] if roles else user.account_type)
     profile.admin_level = admin_level
     return profile
+
+
+@router.post("/me/location", dependencies=[Depends(csrf_protect)])
+def save_my_location(
+    body: UserLocationIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Save the authenticated user's latest device position.
+
+    One overwritten row per user; never readable by other users. The client
+    ignores non-2xx responses, so this route must stay side-effect free for the
+    rest of the app.
+    """
+    check_rate_limit(
+        db,
+        action="location_save",
+        subject_kind="user",
+        subject_id=str(user.id),
+        limit=30,
+        window_seconds=60,
+    )
+    service.save_location(
+        db,
+        user,
+        latitude=body.latitude,
+        longitude=body.longitude,
+        accuracy_meters=body.accuracy_meters,
+        recorded_at=body.recorded_at,
+    )
+    db.commit()
+    return {"ok": True}
 
 
 @router.patch("/me", response_model=ProfileOut, dependencies=[Depends(csrf_protect)])

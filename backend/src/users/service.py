@@ -21,6 +21,7 @@ from src.db.models import (
     SupportRequest,
     Todo,
     User,
+    UserLocation,
     WalletLedger,
 )
 from src.db.models import (
@@ -199,3 +200,30 @@ def save_avatar(db: Session, user: User, upload: UploadFile, content: bytes) -> 
         except OSError:
             pass
     return user.avatar_path
+
+
+def save_location(
+    db: Session,
+    user: User,
+    *,
+    latitude: float,
+    longitude: float,
+    accuracy_meters: float | None,
+    recorded_at,
+) -> UserLocation:
+    """Overwrite the caller's latest position (one row per user).
+
+    The row is always keyed to ``user.id``; no caller-supplied identifier is
+    accepted. Coordinates are rounded to the NUMERIC(9, 6) precision so the
+    database stores exactly what the client sent.
+    """
+    row = db.get(UserLocation, user.id)
+    if row is None:
+        row = UserLocation(user_id=user.id)
+        db.add(row)
+    row.latitude = round(float(latitude), 6)
+    row.longitude = round(float(longitude), 6)
+    row.accuracy_meters = None if accuracy_meters is None else float(accuracy_meters)
+    row.recorded_at = recorded_at
+    db.flush()
+    return row
