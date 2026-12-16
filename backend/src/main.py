@@ -154,10 +154,12 @@ def create_app() -> FastAPI:
         return PlainTextResponse(prometheus_text())
 
     @app.get("/healthz", include_in_schema=False)
+    @app.get("/health", include_in_schema=False)
     def healthz():
         return {"ok": True}
 
     @app.get("/readyz", include_in_schema=False)
+    @app.get("/health/ready", include_in_schema=False)
     def readyz():
         with SessionLocal() as db:
             db.execute(text("SELECT 1"))
