@@ -970,6 +970,7 @@ def deactivate_team_member(db: Session, admin: User, user_id: uuid.UUID, reason:
         if active_super_admins <= 1:
             raise Conflict("The final active Super Admin cannot be deactivated.")
     user.deactivated_at = datetime.now(UTC)
+    user.access_suspended_by_admin = True
     revoke_all_sessions(db, user.id)
     audit(db, admin, "admin.team.deactivate", "user", str(user.id), {"reason": reason})
 
@@ -979,6 +980,7 @@ def reactivate_team_member(db: Session, admin: User, user_id: uuid.UUID) -> None
     if user.deactivated_at is None:
         raise Conflict("Account is not suspended.")
     user.deactivated_at = None
+    user.access_suspended_by_admin = False
     audit(db, admin, "admin.team.reactivate", "user", str(user.id), {})
 
 
@@ -1578,6 +1580,14 @@ _ACTION_LABELS = {
     "customers.merchant_breakdown": "Viewed customer breakdown",
     "customers.transactions": "Viewed customer transactions",
     "support.status": "Updated support status",
+    "admin.user.create": "Created user account",
+    "admin.admin.create": "Created admin account",
+    "admin.user.update": "Updated user account",
+    "admin.user.cashback.grant": "Granted platform cashback",
+    "admin.user.cashback.revoke": "Revoked platform cashback",
+    "admin.user.password_reset": "Reset user password",
+    "admin.user.access.suspend": "Suspended application access",
+    "admin.user.access.restore": "Restored application access",
 }
 
 

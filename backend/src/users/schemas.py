@@ -70,6 +70,7 @@ class ProfileOut(BaseModel):
     marketing_opt_in: bool
     personalised_offers: bool
     deactivated_at: datetime | None
+    must_change_password: bool = False
     created_at: datetime
     updated_at: datetime
     # Authorization (read-only; derived from user_roles, never accepted as input)

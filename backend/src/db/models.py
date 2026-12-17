@@ -68,6 +68,8 @@ class User(Base, TimestampMixin, UpdatedAtMixin):
     personalised_offers: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
     deactivated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    must_change_password: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    access_suspended_by_admin: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
 
     __table_args__ = (
         CheckConstraint(
@@ -202,7 +204,16 @@ class WalletLedger(Base, TimestampMixin):
     user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
     store_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("stores.id", ondelete="SET NULL"))
     entry_type: Mapped[str] = mapped_column(
-        Enum("RECEIPT_CASHBACK", "REFERRAL_BONUS", "REVERSAL", "STORE_GRANT", "STORE_REVOKE", name="ledger_entry_type"),
+        Enum(
+            "RECEIPT_CASHBACK",
+            "REFERRAL_BONUS",
+            "REVERSAL",
+            "STORE_GRANT",
+            "STORE_REVOKE",
+            "ADMIN_GRANT",
+            "ADMIN_REVOKE",
+            name="ledger_entry_type",
+        ),
         nullable=False,
     )
     amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -214,8 +225,8 @@ class WalletLedger(Base, TimestampMixin):
 
     __table_args__ = (
         CheckConstraint(
-            "(entry_type IN ('REVERSAL', 'STORE_REVOKE') AND amount_cents < 0 AND reversal_of IS NOT NULL)"
-            " OR (entry_type NOT IN ('REVERSAL', 'STORE_REVOKE') AND amount_cents > 0 AND reversal_of IS NULL)",
+            "(entry_type IN ('REVERSAL', 'STORE_REVOKE', 'ADMIN_REVOKE') AND amount_cents < 0 AND reversal_of IS NOT NULL)"
+            " OR (entry_type NOT IN ('REVERSAL', 'STORE_REVOKE', 'ADMIN_REVOKE') AND amount_cents > 0 AND reversal_of IS NULL)",
             name="chk_ledger_sign_rules",
         ),
         Index("idx_ledger_user_created", "user_id", "created_at"),
@@ -534,4 +545,34 @@ class CashbackTransaction(Base, TimestampMixin):
         CheckConstraint("amount_cents > 0", name="chk_cashback_tx_amount"),
         Index("idx_cashback_tx_store", "store_id", "created_at"),
         Index("idx_cashback_tx_recipient", "store_id", "recipient_id", "created_at"),
+    )
+
+
+class AdminCashbackTransaction(Base, TimestampMixin):
+    """Platform-scoped admin grant/revoke record; ledger row appended atomically."""
+
+    __tablename__ = "admin_cashback_transactions"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
+    recipient_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    direction: Mapped[str] = mapped_column(String(10), nullable=False)
+    reason: Mapped[str] = mapped_column(String(200), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_transaction_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("admin_cashback_transactions.id")
+    )
+    ledger_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    performed_by: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    previous_balance_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    balance_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("direction IN ('grant', 'revoke')", name="chk_admin_cashback_tx_direction"),
+        CheckConstraint("amount_cents > 0", name="chk_admin_cashback_tx_amount"),
+        UniqueConstraint("performed_by", "idempotency_key", name="uq_admin_cashback_tx_actor_key"),
+        Index("idx_admin_cashback_tx_recipient", "recipient_id", "created_at"),
+        Index("idx_admin_cashback_tx_actor", "performed_by", "created_at"),
     )

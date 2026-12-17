@@ -9,6 +9,7 @@ from starlette.middleware.cors import CORSMiddleware
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from src.admin.router import router as admin_router
+from src.admin.users_router import router as admin_users_router
 from src.auth.router import router as auth_router
 from src.claims.router import router as claims_router
 from src.core.config import get_settings
@@ -136,6 +137,7 @@ def create_app() -> FastAPI:
     app.include_router(support_router, prefix="/api/v1")
     app.include_router(todos_router, prefix="/api/v1")
     app.include_router(admin_router, prefix="/api/v1")
+    app.include_router(admin_users_router, prefix="/api/v1")
     app.include_router(reports_router, prefix="/api/v1")
     app.include_router(store_me_router, prefix="/api/v1")
     app.include_router(stores_router, prefix="/api/v1")

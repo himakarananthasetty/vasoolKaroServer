@@ -11,6 +11,7 @@ from src.core.config import get_settings
 from src.core.errors import (
     BusinessNameRequired,
     EmailAlreadyRegistered,
+    Forbidden,
     InvalidCredentials,
     MinimumAge,
     Unauthorized,
@@ -165,8 +166,10 @@ def authenticate(db: Session, email: str, password: str) -> User:
 
 def login(db: Session, email: str, password: str) -> tuple[User, UserSession, str]:
     user = authenticate(db, email, password)
-    # Login reactivates a deactivated account (existing behavior).
     if user.deactivated_at is not None:
+        if user.access_suspended_by_admin:
+            raise Forbidden("Account is deactivated.")
+        # Self-deactivation reactivates on login (existing behavior).
         user.deactivated_at = None
     session = _create_session(db, user)
     return user, session, _raw_refresh_of(session)
@@ -223,6 +226,7 @@ def change_password(db: Session, user: User, current_password: str, new_password
     if not verify_password(user.password_hash, current_password):
         raise InvalidCredentials()
     user.password_hash = hash_password(new_password)
+    user.must_change_password = False
 
 
 def request_password_reset(db: Session, email: str) -> str | None:
@@ -257,4 +261,5 @@ def confirm_password_reset(db: Session, raw_token: str, new_password: str) -> No
     if user is None or user.deleted_at is not None:
         raise Unauthorized(message="Invalid or expired reset token.")
     user.password_hash = hash_password(new_password)
+    user.must_change_password = False
     revoke_all_sessions(db, user.id)
