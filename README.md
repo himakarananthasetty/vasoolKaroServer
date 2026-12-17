@@ -1,4 +1,6 @@
 <h1 align="center">Fastro · The Benav Labs FastAPI Boilerplate</h1>
+
+> **VasoolKaro backend documentation:** the VasoolKaro application built on this boilerplate is documented at the workspace root — start with [server-docs/common/ARCHITECTURE.md](../../server-docs/common/ARCHITECTURE.md), [server-docs/common/API_REFERENCE.md](../../server-docs/common/API_REFERENCE.md), and the Angular/React integration sections under [server-docs/](../../server-docs/README.md). Backend source lives in `backend/`; the upstream boilerplate documentation below is preserved for tooling/background reference.
 <p align="center" markdown=1>
   <i><b>Batteries-included FastAPI starter</b> - vertical-slice modules, swappable infrastructure, plugin-ready CLI.</i>
 </p>
