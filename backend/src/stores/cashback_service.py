@@ -6,12 +6,12 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import case, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.core.errors import Conflict, NotFound, ValidationError
-from src.db.models import AuditLog, CashbackTransaction, User, WalletLedger
+from src.core.errors import Conflict, InsufficientStoreBalance, NotFound, StoreValidationError, ValidationError
+from src.db.models import AuditLog, CashbackTransaction, PayoutEntry, User, WalletLedger
 
 
 def _audit(db: Session, actor: User, store_id: uuid.UUID, action: str, tx: CashbackTransaction, detail: dict) -> None:
@@ -29,15 +29,19 @@ def _audit(db: Session, actor: User, store_id: uuid.UUID, action: str, tx: Cashb
 
 
 def _balance(db: Session, store_id: uuid.UUID, recipient_id: uuid.UUID) -> int:
-    total = (
-        db.scalar(
-            select(func.coalesce(func.sum(WalletLedger.amount_cents), 0)).where(
-                WalletLedger.store_id == store_id, WalletLedger.user_id == recipient_id
+    """Store-scoped available balance: ledger net minus payout allocations."""
+    total = db.scalar(
+        select(
+            func.coalesce(
+                func.sum(case((PayoutEntry.ledger_id.is_(None), WalletLedger.amount_cents), else_=0)),
+                0,
             )
         )
-        or 0
+        .select_from(WalletLedger)
+        .outerjoin(PayoutEntry, PayoutEntry.ledger_id == WalletLedger.id)
+        .where(WalletLedger.store_id == store_id, WalletLedger.user_id == recipient_id)
     )
-    return int(total)
+    return int(total or 0)
 
 
 def tx_item(db: Session, tx: CashbackTransaction) -> dict:
@@ -251,7 +255,7 @@ def revoke(
         or source.recipient_type != recipient_type
         or source.direction != "grant"
     ):
-        raise ValidationError("Source transaction is not an eligible grant for this recipient and store.")
+        raise NotFound("Source transaction is not an eligible grant for this recipient and store.")
 
     _lock(db, store_id, recipient_type, recipient_id)
     replay = _by_key(db, idempotency_key)
@@ -268,11 +272,23 @@ def revoke(
             source_transaction_id=source_transaction_id,
         )
 
+    already_revoked = int(
+        db.scalar(
+            select(func.coalesce(func.sum(CashbackTransaction.amount_cents), 0)).where(
+                CashbackTransaction.source_transaction_id == source.id,
+                CashbackTransaction.direction == "revoke",
+            )
+        )
+        or 0
+    )
+    if already_revoked + amount_cents > source.amount_cents:
+        if already_revoked >= source.amount_cents:
+            raise StoreValidationError("The original grant has already been fully revoked.")
+        raise StoreValidationError("Revoke amount cannot exceed the remaining original grant.")
+
     before = _balance(db, store_id, recipient_id)
-    if amount_cents > source.amount_cents:
-        raise ValidationError("Revoke amount cannot exceed the original grant.")
     if before < amount_cents:
-        raise Conflict("Insufficient available balance for this reversal.")
+        raise InsufficientStoreBalance()
 
     ledger = WalletLedger(
         id=uuid.uuid4(),

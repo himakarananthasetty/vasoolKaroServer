@@ -168,6 +168,29 @@ class ReportValidationError(ApiError):
     message = "Invalid request."
 
 
+class StoreQueryValidationError(ApiError):
+    """Invalid list filter/sort value on a store endpoint (contract Part 2)."""
+
+    status_code = 422
+    code = "validation_error"
+    message = "Invalid query parameter."
+
+
+class StoreValidationError(ApiError):
+    """Invalid business payload on a store write endpoint (contract Part 2)."""
+
+    status_code = 422
+    code = "validation_error"
+    message = "Invalid request."
+
+
+class InsufficientStoreBalance(Conflict):
+    """Revocation cannot drive the store-scoped wallet balance negative."""
+
+    code = "REVOKED_INSUFFICIENT_BALANCE"
+    message = "Insufficient available balance for this reversal."
+
+
 class ReportStoreAccessDenied(Forbidden):
     code = "store_access_denied"
     message = "You do not have permission to access this store."

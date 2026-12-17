@@ -6,18 +6,41 @@ import uuid
 from datetime import date
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, or_, select
+from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from src.admin.service import ReviewDecisionIn, decide_review
 from src.auth.dependencies import csrf_protect
 from src.common.envelope import ok, page_meta
 from src.core.db import get_db
-from src.core.errors import NotFound
+from src.core.errors import NotFound, StoreQueryValidationError
 from src.db.models import Offer, Receipt, ReceiptReviewHistory, User
 from src.stores.dependencies import AdminUserDep, StoreScopeDep
+from src.stores.query import clean_search, resolve_sort
 
 router = APIRouter(prefix="/stores/{store_id}/receipts", tags=["store-receipts"])
+
+RECEIPT_SORTS = ("amount_cents", "submitted_at", "status")
+RECEIPT_STATUS_FILTERS: dict[str, tuple[str, ...]] = {
+    "submitted": ("SUBMITTED",),
+    "pending": ("SUBMITTED", "REVIEWING"),
+    "approved": ("APPROVED", "PAID"),
+    "rejected": ("REJECTED",),
+}
+RECEIPT_DB_STATUSES = ("SUBMITTED", "REVIEWING", "APPROVED", "PAID", "REJECTED")
+
+
+def _status_filter(raw: str | None) -> tuple[str, ...] | None:
+    if raw is None or raw.strip() == "":
+        return None
+    value = raw.strip().lower()
+    if value in RECEIPT_STATUS_FILTERS:
+        return RECEIPT_STATUS_FILTERS[value]
+    upper = raw.strip().upper()
+    if upper in RECEIPT_DB_STATUSES:
+        # Backwards-compatible direct status filter (e.g. status=REVIEWING).
+        return (upper,)
+    raise StoreQueryValidationError(f"status must be one of {', '.join(RECEIPT_STATUS_FILTERS)}.")
 
 
 def _item(db: Session, receipt: Receipt) -> dict:
@@ -49,22 +72,41 @@ def list_store_receipts(
     page_size: int = Query(default=20, ge=1, le=100),
     search: str = Query(default=""),
     status: str | None = Query(default=None),
+    sort_by: str = Query(default=""),
+    sort_order: str = Query(default="desc"),
     start_date: date | None = Query(default=None),
     end_date: date | None = Query(default=None),
     db: Session = Depends(get_db),
 ):
-    stmt = select(Receipt).where(Receipt.store_id == store.id)
-    if status:
-        stmt = stmt.where(Receipt.status == status.upper())
+    sort_field, sort_direction = resolve_sort(sort_by, sort_order, RECEIPT_SORTS, "submitted_at")
+    statuses = _status_filter(status)
+    needle = clean_search(search)
+    stmt = select(Receipt).outerjoin(User, User.id == Receipt.user_id).where(Receipt.store_id == store.id)
+    if statuses is not None:
+        stmt = stmt.where(Receipt.status.in_(statuses))
     if start_date:
         stmt = stmt.where(Receipt.purchase_date >= start_date)
     if end_date:
         stmt = stmt.where(Receipt.purchase_date <= end_date)
-    if search.strip():
-        like = f"%{search.strip()}%"
-        stmt = stmt.where(or_(Receipt.merchant_name.ilike(like), Receipt.receipt_number.ilike(like)))
+    if needle:
+        like = f"%{needle}%"
+        stmt = stmt.where(
+            or_(
+                Receipt.merchant_name.ilike(like),
+                Receipt.receipt_number.ilike(like),
+                User.full_name.ilike(like),
+                User.email.ilike(like),
+                cast(Receipt.id, String).ilike(like),
+            )
+        )
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
-    rows = db.scalars(stmt.order_by(Receipt.submitted_at.desc()).offset((page - 1) * page_size).limit(page_size)).all()
+    sort_column = {
+        "amount_cents": Receipt.total_cents,
+        "submitted_at": Receipt.submitted_at,
+        "status": Receipt.status,
+    }[sort_field]
+    order = sort_column.asc() if sort_direction == "asc" else sort_column.desc()
+    rows = db.scalars(stmt.order_by(order).offset((page - 1) * page_size).limit(page_size)).all()
     return ok(
         {"items": [_item(db, r) for r in rows], "total": int(total)},
         meta=page_meta(page, page_size, int(total)),

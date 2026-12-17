@@ -77,7 +77,7 @@ def test_store_offers_retailers_payouts_and_scoped_audit(client, shopper, offer,
         json={"active": False},
     )
     assert toggled.status_code == 200, toggled.text
-    assert toggled.json()["data"]["status"] in ("expired", "pending", "active")
+    assert toggled.json()["data"]["status"] == "inactive"
     assert toggled.json()["data"]["active"] is False
 
     retailers = client.get(f"/api/v1/stores/{store_id}/retailers", headers=super_admin["headers"])
