@@ -74,6 +74,15 @@ def compute_fingerprint(
     return hashlib.sha256(normalized.encode()).hexdigest()
 
 
+def _offer_store_id(db: Session, offer: Offer) -> uuid.UUID | None:
+    if offer.owner_id is None:
+        return None
+    owner = db.get(User, offer.owner_id)
+    if owner is None or owner.account_type != "retailer":
+        return None
+    return owner.store_id
+
+
 def submit_receipt(db: Session, user: User, body: ReceiptSubmitIn) -> Receipt:
     """Single transaction: validate → lock offer → eligibility → insert receipt
     (+ wallet credit + notification on approval) → rate-limit row."""
@@ -91,11 +100,13 @@ def submit_receipt(db: Session, user: User, body: ReceiptSubmitIn) -> Receipt:
     offer = db.execute(select(Offer).where(Offer.id == body.offer_id).with_for_update()).scalar_one_or_none()
     if offer is None:
         raise NotFound(message="Offer not found.")
+    store_id = _offer_store_id(db, offer)
 
     def reject(reason: str) -> Receipt:
         receipt = Receipt(
             user_id=user.id,
             offer_id=offer.id,
+            store_id=store_id,
             merchant_name=body.merchant_name,
             purchase_date=body.purchase_date,
             total_cents=body.total_cents,
@@ -188,6 +199,7 @@ def submit_receipt(db: Session, user: User, body: ReceiptSubmitIn) -> Receipt:
     receipt = Receipt(
         user_id=user.id,
         offer_id=offer.id,
+        store_id=store_id,
         merchant_name=body.merchant_name,
         purchase_date=body.purchase_date,
         total_cents=body.total_cents,
@@ -205,6 +217,7 @@ def submit_receipt(db: Session, user: User, body: ReceiptSubmitIn) -> Receipt:
         db.add(
             WalletLedger(
                 user_id=user.id,
+                store_id=store_id,
                 entry_type="RECEIPT_CASHBACK",
                 amount_cents=offer.cashback_cents,
                 source_id=receipt.id,
@@ -220,16 +233,19 @@ def submit_receipt(db: Session, user: User, body: ReceiptSubmitIn) -> Receipt:
     except IntegrityError:
         db.rollback()
         db.begin()
-        return _friendly_duplicate(db, user, offer, body)
+        return _friendly_duplicate(db, user, offer, body, store_id)
 
     return receipt
 
 
-def _friendly_duplicate(db: Session, user: User, offer: Offer, body: ReceiptSubmitIn) -> Receipt:
+def _friendly_duplicate(
+    db: Session, user: User, offer: Offer, body: ReceiptSubmitIn, store_id: uuid.UUID | None = None
+) -> Receipt:
     """After a rollback from a fingerprint race, write the REJECTED duplicate row."""
     receipt = Receipt(
         user_id=user.id,
         offer_id=offer.id,
+        store_id=store_id,
         merchant_name=body.merchant_name,
         purchase_date=body.purchase_date,
         total_cents=body.total_cents,

@@ -16,6 +16,7 @@ from src.core.db import get_db
 from src.core.errors import NotFound, StoreQueryValidationError
 from src.db.models import Offer, Receipt, ReceiptReviewHistory, User
 from src.stores.dependencies import AdminUserDep, StoreScopeDep
+from src.stores.metrics import receipt_store_condition
 from src.stores.query import clean_search, resolve_sort
 
 router = APIRouter(prefix="/stores/{store_id}/receipts", tags=["store-receipts"])
@@ -59,7 +60,9 @@ def _item(db: Session, receipt: Receipt) -> dict:
 
 
 def _scoped_receipt(db: Session, store_id: uuid.UUID, receipt_id: uuid.UUID) -> Receipt:
-    receipt: Receipt | None = db.scalar(select(Receipt).where(Receipt.id == receipt_id, Receipt.store_id == store_id))
+    receipt: Receipt | None = db.scalar(
+        select(Receipt).where(Receipt.id == receipt_id, receipt_store_condition(store_id))
+    )
     if receipt is None:
         raise NotFound("Receipt not found in this store.")
     return receipt
@@ -81,7 +84,11 @@ def list_store_receipts(
     sort_field, sort_direction = resolve_sort(sort_by, sort_order, RECEIPT_SORTS, "submitted_at")
     statuses = _status_filter(status)
     needle = clean_search(search)
-    stmt = select(Receipt).outerjoin(User, User.id == Receipt.user_id).where(Receipt.store_id == store.id)
+    stmt = (
+        select(Receipt)
+        .outerjoin(User, User.id == Receipt.user_id)
+        .where(receipt_store_condition(store.id))
+    )
     if statuses is not None:
         stmt = stmt.where(Receipt.status.in_(statuses))
     if start_date:
@@ -118,6 +125,10 @@ def get_store_receipt(receipt_id: uuid.UUID, store: StoreScopeDep, db: Session =
     receipt = _scoped_receipt(db, store.id, receipt_id)
     item = _item(db, receipt)
     item["rejection_reason"] = receipt.rejection_reason
+    item["reviewedAt"] = (
+        receipt.decided_at.strftime("%d %b %Y, %H:%M") if receipt.decided_at else None
+    )
+    item["fingerprint"] = receipt.fingerprint
     return ok(item)
 
 

@@ -23,7 +23,7 @@ from src.stores.dependencies import (
     accessible_store_ids,
     record_store_access,
 )
-from src.stores.metrics import cashback_totals, store_counts, store_offer_ids
+from src.stores.metrics import cashback_totals, receipt_store_condition, store_counts, store_offer_ids
 
 router = APIRouter(tags=["stores"])
 stores_router = APIRouter(prefix="/stores", tags=["stores"])
@@ -130,7 +130,7 @@ def store_dashboard(
 
     receipts = db.scalars(
         select(Receipt).where(
-            Receipt.store_id == store.id,
+            receipt_store_condition(store.id),
             Receipt.submitted_at >= range_start,
             Receipt.submitted_at < range_end,
         )
@@ -171,7 +171,7 @@ def store_dashboard(
     rows = db.execute(
         select(func.date(Receipt.submitted_at), func.count())
         .where(
-            Receipt.store_id == store.id,
+            receipt_store_condition(store.id),
             Receipt.status.in_(["APPROVED", "PAID"]),
             func.date(Receipt.submitted_at) >= window_start,
             func.date(Receipt.submitted_at) <= end_d,

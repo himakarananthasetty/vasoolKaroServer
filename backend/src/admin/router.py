@@ -206,7 +206,12 @@ def create_retailer(
         db, action="admin_retailer_create", subject_kind="admin", subject_id=str(user.id), limit=30, window_seconds=3600
     )
     retailer_id = service.create_retailer(
-        db, user, owner_name=body.owner_name, email=body.email, business_name=body.business_name
+        db,
+        user,
+        owner_name=body.owner_name,
+        email=body.email,
+        business_name=body.business_name,
+        store_id=body.store_id,
     )
     db.commit()
     return ok({"id": retailer_id}, message="Retailer created successfully")

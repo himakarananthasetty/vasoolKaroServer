@@ -16,6 +16,7 @@ from src.core.errors import NotFound, StoreQueryValidationError, StoreValidation
 from src.db.models import CashbackTransaction, User, WalletLedger
 from src.stores import cashback_service
 from src.stores.dependencies import AdminUserDep, StoreScopeDep
+from src.stores.metrics import retailer_in_store, user_in_store
 from src.stores.query import clean_search, resolve_sort
 from src.stores.schemas import CashbackGrantIn, CashbackRevokeIn
 
@@ -227,13 +228,140 @@ def retailer_cashback_balance(retailer_id: uuid.UUID, store: StoreScopeDep, db: 
     return ok({"availableCents": available, "pendingCents": 0, "redeemableCents": available})
 
 
-def _recipient(db: Session, recipient_type: str, recipient_id: uuid.UUID) -> User:
+def _recipient(db: Session, recipient_type: str, recipient_id: uuid.UUID, store_id: uuid.UUID | None = None) -> User:
     user = db.get(User, recipient_id)
     if user is None or user.deleted_at is not None:
         raise NotFound("Recipient not found.")
     if recipient_type == "retailer" and user.account_type != "retailer":
         raise StoreValidationError("Recipient is not a retailer.")
+    if store_id is not None and recipient_type == "retailer" and user.store_id is not None and user.store_id != store_id:
+        raise NotFound("Retailer not found in this store.")
     return user
+
+
+def _revocable_flag(raw: str | None) -> bool:
+    if raw is None or raw.strip() == "":
+        return False
+    value = raw.strip().lower()
+    if value in ("true", "1"):
+        return True
+    if value in ("false", "0"):
+        return False
+    raise StoreQueryValidationError("revocable must be true or false.")
+
+
+def _grants_response(
+    db: Session,
+    store_id: uuid.UUID,
+    recipient_type: str,
+    recipient_id: uuid.UUID,
+    *,
+    revocable: bool,
+    page: int,
+    page_size: int,
+    search: str,
+) -> dict:
+    """Manual grants for one recipient with their remaining revocable amount.
+
+    Each row is the 1.7 transaction shape plus:
+    - ``revocableCents``: grant amount minus sum of revokes against it
+    - ``revocable``: ``revocableCents > 0``
+    ``balanceCents`` stays the post-entry running balance (1.7 semantics).
+    """
+    needle = clean_search(search)
+    revoked_sub = (
+        select(
+            CashbackTransaction.source_transaction_id.label("source_id"),
+            func.coalesce(func.sum(CashbackTransaction.amount_cents), 0).label("revoked"),
+        )
+        .where(
+            CashbackTransaction.store_id == store_id,
+            CashbackTransaction.direction == "revoke",
+            CashbackTransaction.source_transaction_id.is_not(None),
+        )
+        .group_by(CashbackTransaction.source_transaction_id)
+        .subquery()
+    )
+    tx = aliased(CashbackTransaction, name="grant_tx")
+    remaining = tx.amount_cents - func.coalesce(revoked_sub.c.revoked, 0)
+    stmt = (
+        select(tx, remaining.label("remaining"))
+        .select_from(tx)
+        .outerjoin(revoked_sub, revoked_sub.c.source_id == tx.id)
+        .where(
+            tx.store_id == store_id,
+            tx.recipient_type == recipient_type,
+            tx.recipient_id == recipient_id,
+            tx.direction == "grant",
+        )
+    )
+    if revocable:
+        stmt = stmt.where(remaining > 0)
+    if needle:
+        like = f"%{needle}%"
+        stmt = stmt.where(or_(tx.reason.ilike(like), cast(tx.id, String).ilike(like)))
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = db.execute(
+        stmt.order_by(tx.created_at.desc(), tx.id.desc()).offset((page - 1) * page_size).limit(page_size)
+    ).all()
+    items = []
+    for grant_tx, remaining_cents in rows:
+        item = cashback_service.tx_item(db, grant_tx)
+        revocable_cents = int(remaining_cents or 0)
+        item["revocableCents"] = revocable_cents
+        item["revocable"] = revocable_cents > 0
+        items.append(item)
+    return ok({"items": items, "total": int(total)}, meta=page_meta(page, page_size, int(total)))
+
+
+@grants_router.get("/stores/{store_id}/users/{user_id}/cashback/grants")
+def user_cashback_grants(
+    user_id: uuid.UUID,
+    store: StoreScopeDep,
+    revocable: str | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    search: str = Query(default=""),
+    db: Session = Depends(get_db),
+):
+    _recipient(db, "user", user_id)
+    if not user_in_store(db, store.id, user_id):
+        raise NotFound("User not found in this store.")
+    return _grants_response(
+        db,
+        store.id,
+        "user",
+        user_id,
+        revocable=_revocable_flag(revocable),
+        page=page,
+        page_size=page_size,
+        search=search,
+    )
+
+
+@grants_router.get("/stores/{store_id}/retailers/{retailer_id}/cashback/grants")
+def retailer_cashback_grants(
+    retailer_id: uuid.UUID,
+    store: StoreScopeDep,
+    revocable: str | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    search: str = Query(default=""),
+    db: Session = Depends(get_db),
+):
+    _recipient(db, "retailer", retailer_id)
+    if not retailer_in_store(db, store.id, retailer_id):
+        raise NotFound("Retailer not found in this store.")
+    return _grants_response(
+        db,
+        store.id,
+        "retailer",
+        retailer_id,
+        revocable=_revocable_flag(revocable),
+        page=page,
+        page_size=page_size,
+        search=search,
+    )
 
 
 @grants_router.post("/stores/{store_id}/users/{user_id}/cashback/grant", dependencies=[Depends(csrf_protect)])
@@ -244,7 +372,7 @@ def grant_user_cashback(
     actor: AdminUserDep,
     db: Session = Depends(get_db),
 ):
-    _recipient(db, "user", user_id)
+    _recipient(db, "user", user_id, store.id)
     tx = cashback_service.grant(db, actor, store.id, "user", user_id, body.amountCents, body.reason, body.idempotency_key)
     db.commit()
     return ok(tx, message="Cashback granted successfully")
@@ -258,7 +386,7 @@ def revoke_user_cashback(
     actor: AdminUserDep,
     db: Session = Depends(get_db),
 ):
-    _recipient(db, "user", user_id)
+    _recipient(db, "user", user_id, store.id)
     tx = cashback_service.revoke(
         db,
         actor,
@@ -282,7 +410,7 @@ def grant_retailer_cashback(
     actor: AdminUserDep,
     db: Session = Depends(get_db),
 ):
-    _recipient(db, "retailer", retailer_id)
+    _recipient(db, "retailer", retailer_id, store.id)
     tx = cashback_service.grant(
         db, actor, store.id, "retailer", retailer_id, body.amountCents, body.reason, body.idempotency_key
     )
@@ -298,7 +426,7 @@ def revoke_retailer_cashback(
     actor: AdminUserDep,
     db: Session = Depends(get_db),
 ):
-    _recipient(db, "retailer", retailer_id)
+    _recipient(db, "retailer", retailer_id, store.id)
     tx = cashback_service.revoke(
         db,
         actor,

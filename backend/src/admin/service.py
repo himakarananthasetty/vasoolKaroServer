@@ -714,15 +714,25 @@ def retailer_detail(db: Session, retailer_id: uuid.UUID) -> dict:
     }
 
 
-def create_retailer(db: Session, admin: User, *, owner_name: str, email: str, business_name: str) -> uuid.UUID:
+def create_retailer(
+    db: Session,
+    admin: User,
+    *,
+    owner_name: str,
+    email: str,
+    business_name: str,
+    store_id: uuid.UUID | None = None,
+) -> uuid.UUID:
     """Super-admin retailer creation (admin-backend-handoff §8)."""
     email = email.strip().lower()
     business_name = business_name.strip()
     if not (2 <= len(business_name) <= 80):
         raise ValidationError("business_name must be 2-80 characters.")
+    if store_id is not None and db.get(Store, store_id) is None:
+        raise NotFound("Store not found.")
     if db.scalar(select(User.id).where(func.lower(User.email) == email, User.deleted_at.is_(None))) is not None:
         raise Conflict("An account with this email already exists.")
-    return _create_account(
+    created_id = _create_account(
         db,
         admin,
         email=email,
@@ -731,6 +741,12 @@ def create_retailer(db: Session, admin: User, *, owner_name: str, email: str, bu
         business_name=business_name,
         action="admin.retailer.create",
     )
+    if store_id is not None:
+        created = db.get(User, created_id)
+        if created is not None:
+            created.store_id = store_id
+            db.flush()
+    return created_id
 
 
 def _create_account(
@@ -1204,6 +1220,10 @@ def decide_review(db: Session, admin: User, receipt_id: uuid.UUID, approve: bool
 
     offer_row = db.get(Offer, receipt.offer_id) if receipt.offer_id else None
     now = datetime.now(UTC)
+    if receipt.store_id is None and offer_row is not None and offer_row.owner_id is not None:
+        owner = db.get(User, offer_row.owner_id)
+        if owner is not None and owner.account_type == "retailer" and owner.store_id is not None:
+            receipt.store_id = owner.store_id
     if approve:
         # Re-check per-user limit inside the transaction at action time.
         if offer_row is not None:
@@ -1227,6 +1247,7 @@ def decide_review(db: Session, admin: User, receipt_id: uuid.UUID, approve: bool
         db.add(
             WalletLedger(
                 user_id=receipt.user_id,
+                store_id=receipt.store_id,
                 entry_type="RECEIPT_CASHBACK",
                 amount_cents=receipt.cashback_cents,
                 source_id=receipt.id,
@@ -1285,6 +1306,7 @@ def reverse_receipt_credit(db: Session, admin: User, receipt_id: uuid.UUID, reas
     db.add(
         WalletLedger(
             user_id=receipt.user_id,
+            store_id=receipt.store_id,
             entry_type="REVERSAL",
             amount_cents=-original.amount_cents,
             source_id=receipt.id,

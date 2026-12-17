@@ -54,6 +54,8 @@ class User(Base, TimestampMixin, UpdatedAtMixin):
         Enum("shopper", "retailer", name="user_account_type"), nullable=False, server_default="shopper"
     )
     business_name: Mapped[str | None] = mapped_column(String(80))
+    # Store attribution for retailer accounts (the retailer → store link).
+    store_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("stores.id", ondelete="SET NULL"))
     phone_number: Mapped[str | None] = mapped_column(String(20))
     date_of_birth: Mapped[date | None] = mapped_column(Date)
     address: Mapped[str | None] = mapped_column(String(200))
@@ -81,6 +83,7 @@ class User(Base, TimestampMixin, UpdatedAtMixin):
             name="chk_users_phone",
         ),
         Index("idx_users_referred_by", "referred_by"),
+        Index("idx_users_store_retailer", "store_id", postgresql_where=text("account_type = 'retailer'")),
         Index("uq_users_email_lower", text("lower(email)"), unique=True),
     )
 
@@ -216,6 +219,8 @@ class WalletLedger(Base, TimestampMixin):
             name="chk_ledger_sign_rules",
         ),
         Index("idx_ledger_user_created", "user_id", "created_at"),
+        Index("idx_ledger_store_user_type", "store_id", "user_id", "entry_type"),
+        Index("idx_ledger_reversal_of", "reversal_of"),
     )
 
 
@@ -457,7 +462,7 @@ class Store(Base, TimestampMixin, UpdatedAtMixin):
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="active")
 
     __table_args__ = (
-        CheckConstraint("status IN ('active', 'inactive', 'suspended')", name="chk_stores_status"),
+        CheckConstraint("status IN ('active', 'pending', 'suspended')", name="chk_stores_status"),
         Index("idx_stores_status", "status"),
     )
 

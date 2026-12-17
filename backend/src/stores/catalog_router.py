@@ -16,7 +16,7 @@ from src.core.db import get_db
 from src.core.errors import Conflict, NotFound
 from src.db.models import AuditLog, CashbackTransaction, Offer, Payout, PayoutEntry, Receipt, User, WalletLedger
 from src.stores.dependencies import AdminUserDep, StoreScopeDep
-from src.stores.metrics import store_offer_ids, store_retailer_ids
+from src.stores.metrics import receipt_store_condition, store_offer_ids, store_retailer_ids
 from src.stores.query import clean_search, resolve_sort, resolve_status
 
 router = APIRouter(tags=["store-catalog"])
@@ -65,7 +65,7 @@ def _offer_item(db: Session, offer: Offer, store_id: uuid.UUID | None = None, cl
     if claims is None:
         count_stmt = select(func.count()).select_from(Receipt).where(Receipt.offer_id == offer.id)
         if store_id is not None:
-            count_stmt = count_stmt.where(Receipt.store_id == store_id)
+            count_stmt = count_stmt.where(receipt_store_condition(store_id))
         claims = db.scalar(count_stmt) or 0
     owner = db.get(User, offer.owner_id) if offer.owner_id else None
     return {
@@ -115,7 +115,7 @@ def list_store_offers(
             Receipt.offer_id.label("offer_id"),
             func.count(Receipt.id).label("claims"),
         )
-        .where(Receipt.store_id == store.id, Receipt.offer_id.in_(ids))
+        .where(receipt_store_condition(store.id), Receipt.offer_id.in_(ids))
         .group_by(Receipt.offer_id)
         .subquery()
     )
@@ -181,7 +181,7 @@ def get_store_offer(offer_id: uuid.UUID, store: StoreScopeDep, db: Session = Dep
         }
         for receipt in db.scalars(
             select(Receipt)
-            .where(Receipt.store_id == store.id, Receipt.offer_id == offer.id)
+            .where(receipt_store_condition(store.id), Receipt.offer_id == offer.id)
             .order_by(Receipt.submitted_at.desc())
             .limit(20)
         ).all()
@@ -374,6 +374,16 @@ def get_store_retailer(retailer_id: uuid.UUID, store: StoreScopeDep, db: Session
     if user is None:
         raise NotFound("Retailer not found.")
     item = _retailer_item(db, store.id, store_offer_ids(db, store.id), user)
+    item["joinedAt"] = user.created_at.strftime("%d %b %Y") if user.created_at else None
+    retailer_offers = select(Offer.id).where(Offer.owner_id == user.id)
+    item["receiptsCount"] = int(
+        db.scalar(
+            select(func.count())
+            .select_from(Receipt)
+            .where(Receipt.offer_id.in_(retailer_offers), receipt_store_condition(store.id))
+        )
+        or 0
+    )
     item["transactions"] = [
         {
             "id": str(tx.id),

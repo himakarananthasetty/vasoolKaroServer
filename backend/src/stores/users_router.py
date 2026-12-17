@@ -14,7 +14,7 @@ from src.core.db import get_db
 from src.core.errors import NotFound
 from src.db.models import PayoutEntry, Receipt, StoreAccessHistory, User, WalletLedger
 from src.stores.dependencies import StoreScopeDep
-from src.stores.metrics import store_user_balance, store_user_ids
+from src.stores.metrics import receipt_store_condition, store_user_balance, store_user_ids, user_in_store
 from src.stores.query import clean_search, resolve_sort, resolve_status, sort_key
 
 USER_SORTS = ("name", "first_access", "last_access", "cashback_cents", "balance_cents", "status")
@@ -38,7 +38,9 @@ def _tone(user_id: uuid.UUID) -> str:
 
 
 def _user_item(db: Session, store_id: uuid.UUID, user: User, visits: int) -> dict:
-    receipts = db.scalars(select(Receipt).where(Receipt.user_id == user.id, Receipt.store_id == store_id)).all()
+    receipts = db.scalars(
+        select(Receipt).where(Receipt.user_id == user.id, receipt_store_condition(store_id))
+    ).all()
     cashback = db.scalars(select(WalletLedger).where(WalletLedger.user_id == user.id, WalletLedger.store_id == store_id)).all()
     granted = sum(r.amount_cents for r in cashback if r.amount_cents > 0)
     access = db.scalars(
@@ -82,7 +84,7 @@ def _bulk_user_items(
             func.sum(case((Receipt.status.in_(("APPROVED", "PAID")), 1), else_=0)).label("approved"),
             func.sum(case((Receipt.status == "REJECTED", 1), else_=0)).label("rejected"),
         )
-        .where(Receipt.store_id == store_id, Receipt.user_id.in_(ids))
+        .where(receipt_store_condition(store_id), Receipt.user_id.in_(ids))
         .group_by(Receipt.user_id)
     ).all()
     receipt_map = {row.user_id: row for row in receipt_rows}
@@ -206,8 +208,8 @@ def list_store_users(
 @router.get("/{user_id}")
 def get_store_user(user_id: uuid.UUID, store: StoreScopeDep, db: Session = Depends(get_db)):
     user = db.get(User, user_id)
-    if user is None:
-        raise NotFound("User not found.")
+    if user is None or user.deleted_at is not None or not user_in_store(db, store.id, user_id):
+        raise NotFound("User not found in this store.")
     visits = (
         db.scalar(
             select(func.count())
@@ -216,7 +218,10 @@ def get_store_user(user_id: uuid.UUID, store: StoreScopeDep, db: Session = Depen
         )
         or 0
     )
-    return ok(_user_item(db, store.id, user, int(visits)))
+    item = _user_item(db, store.id, user, int(visits))
+    item["phone"] = user.phone_number or None
+    item["registeredAt"] = _fmt_dt(user.created_at, date_only=True) or None
+    return ok(item)
 
 
 @router.get("/{user_id}/receipts")
@@ -229,7 +234,7 @@ def get_store_user_receipts(
     status: str | None = Query(default=None),
     db: Session = Depends(get_db),
 ):
-    stmt = select(Receipt).where(Receipt.store_id == store.id, Receipt.user_id == user_id)
+    stmt = select(Receipt).where(receipt_store_condition(store.id), Receipt.user_id == user_id)
     if search.strip():
         like = f"%{search.strip()}%"
         stmt = stmt.where(or_(Receipt.merchant_name.ilike(like), Receipt.receipt_number.ilike(like)))

@@ -40,6 +40,7 @@ class AdminRetailerCreateIn(_StrictModel):
     owner_name: str = Field(min_length=1, max_length=120)
     email: str = Field(min_length=3, max_length=320)
     business_name: str = Field(min_length=2, max_length=80)
+    store_id: uuid.UUID | None = None
 
     @field_validator("owner_name", "business_name")
     @classmethod
