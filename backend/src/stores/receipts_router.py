@@ -6,11 +6,13 @@ import uuid
 from datetime import date
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import FileResponse
 from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from src.admin.service import ReviewDecisionIn, decide_review
 from src.auth.dependencies import csrf_protect
+from src.claims import images as receipt_images
 from src.common.envelope import ok, page_meta
 from src.core.db import get_db
 from src.core.errors import NotFound, StoreQueryValidationError
@@ -133,10 +135,19 @@ def get_store_receipt(receipt_id: uuid.UUID, store: StoreScopeDep, db: Session =
 
 
 @router.get("/{receipt_id}/image")
-def get_store_receipt_image(receipt_id: uuid.UUID, store: StoreScopeDep, db: Session = Depends(get_db)):
-    """Receipt images are not stored yet; fail honestly instead of inventing one."""
-    _scoped_receipt(db, store.id, receipt_id)
-    raise NotFound("Receipt image is not available.")
+def get_store_receipt_image(
+    receipt_id: uuid.UUID,
+    store: StoreScopeDep,
+    user: AdminUserDep,
+    db: Session = Depends(get_db),
+):
+    row = receipt_images.get_receipt_image_for_staff(db, user, receipt_id, store_id=store.id)
+    path = receipt_images.receipt_image_path(row)
+    return FileResponse(
+        path,
+        media_type=row.content_type,
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 @router.get("/{receipt_id}/history")

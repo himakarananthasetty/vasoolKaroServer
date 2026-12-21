@@ -69,6 +69,10 @@ class Settings(BaseSettings):
     avatar_max_bytes: int = 2 * 1024 * 1024
     avatar_dir: str = "data/avatars"
 
+    # Receipt evidence images (stored on disk via storage abstraction)
+    receipt_image_max_bytes: int = 10 * 1024 * 1024
+    receipt_image_dir: str = "data/receipt_images"
+
 
 @lru_cache
 def get_settings() -> Settings:

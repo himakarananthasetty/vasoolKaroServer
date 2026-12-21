@@ -96,6 +96,7 @@ celerybeat.pid
 
 # Runtime data written by the app/tests (never commit user uploads)
 backend/data/avatars/
+backend/data/receipt_images/
 
 # Node dependencies (lockfiles stay tracked)
 node_modules/

@@ -4,10 +4,12 @@ import uuid
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from src.auth.dependencies import csrf_protect, require_roles  # load core.db/psycopg before crypto
 from src.admin import service
+from src.claims import images as receipt_images
 from src.admin.schemas import (
     AdminCustomerCreateIn,
     AdminRetailerCreateIn,
@@ -422,6 +424,17 @@ def reverse_receipt(
     receipt = service.reverse_receipt_credit(db, user, receipt_id, body.reason)
     db.commit()
     return {"id": receipt.id, "status": receipt.status, "rejection_reason": receipt.rejection_reason}
+
+
+@router.get("/admin/receipts/{receipt_id}/image")
+def admin_receipt_image(receipt_id: uuid.UUID, user: User = _admin, db: Session = Depends(get_db)):
+    row = receipt_images.get_receipt_image_for_staff(db, user, receipt_id)
+    path = receipt_images.receipt_image_path(row)
+    return FileResponse(
+        path,
+        media_type=row.content_type,
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 @router.patch("/admin/support-requests/{request_id}", dependencies=[Depends(csrf_protect)])
