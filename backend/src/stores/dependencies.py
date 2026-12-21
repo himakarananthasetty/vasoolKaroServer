@@ -9,7 +9,7 @@ from fastapi import Depends
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src.auth.dependencies import get_current_user, require_roles
+from src.auth.dependencies import require_roles
 from src.core.db import get_db
 from src.core.errors import Forbidden, NotFound
 from src.db.models import AdminStoreAssignment, Store, StoreAccessHistory, User, UserRole
@@ -31,11 +31,12 @@ def accessible_store_ids(db: Session, user: User) -> list[uuid.UUID] | None:
 
 def store_scope(
     store_id: uuid.UUID,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_roles("admin", "super_admin")),
     db: Session = Depends(get_db),
 ) -> Store:
-    """Resolve a store from the path and enforce caller scope.
+    """Resolve a store from the path and enforce caller role + scope.
 
+    Regular users are rejected with 403 before store existence is checked.
     Out-of-scope *existing* stores return 403 (never 404, which would leak existence).
     Nonexistent stores return 404.
     """

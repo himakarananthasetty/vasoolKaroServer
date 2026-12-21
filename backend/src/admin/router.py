@@ -347,7 +347,7 @@ def create_customer(
 @router.get("/admin/customers/{user_id}")
 def customer_detail(
     user_id: uuid.UUID,
-    user: User = _admin,
+    user: User = _super,
     db: Session = Depends(get_db),
 ):
     return ok(service.customer_detail(db, user_id), message="Customer fetched successfully")

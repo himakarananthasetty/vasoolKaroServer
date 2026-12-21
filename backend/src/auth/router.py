@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy.orm import Session
 
 from src.auth import service
-from src.auth.dependencies import client_ip, csrf_protect, get_user_session
+from src.auth.dependencies import client_ip, csrf_protect, get_user_session, require_roles
 from src.auth.schemas import (
     LoginIn,
     PasswordChangeIn,
@@ -75,12 +75,18 @@ def signup(body: SignupIn, request: Request, db: Session = Depends(get_db)):
     return _tokens(db, user, session, raw_refresh)
 
 
-@router.post("/register", status_code=201)
-def register(body: RegisterIn, request: Request, db: Session = Depends(get_db)):
-    """Public dashboard sign-up (admin-backend-handoff §2).
+@router.post("/register", status_code=201, dependencies=[Depends(csrf_protect)])
+def register(
+    body: RegisterIn,
+    request: Request,
+    user: User = Depends(require_roles("super_admin")),
+    db: Session = Depends(get_db),
+):
+    """Super-Admin-only staff account creation (strict RBAC).
 
     Creates an ``admin`` staff account without a session; the dashboard sends
-    the user to the sign-in screen. Returns the standard envelope.
+    the user to the sign-in screen. Returns the standard envelope. Public
+    anonymous self-registration is never permitted to mint an admin account.
     """
     check_rate_limit(
         db,
@@ -91,7 +97,7 @@ def register(body: RegisterIn, request: Request, db: Session = Depends(get_db)):
         window_seconds=900,
         error_factory=lambda wait: RateLimited("Too many registration attempts.", retry_after_seconds=wait),
     )
-    service.register_staff(db, email=body.email, password=body.password, full_name=body.full_name)
+    service.register_staff(db, email=body.email, password=body.password, full_name=body.full_name, actor=user)
     db.commit()
     return ok({}, message="Account created successfully")
 

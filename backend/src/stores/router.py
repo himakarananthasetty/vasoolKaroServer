@@ -14,9 +14,10 @@ from src.admin.service import (
     _fmt_dt,
     _safe_detail_text,
 )
+from src.auth.dependencies import require_roles
 from src.common.envelope import ok, page_meta
 from src.core.db import get_db
-from src.db.models import AuditLog, Offer, Payout, PayoutEntry, Receipt, Store, WalletLedger
+from src.db.models import AuditLog, Offer, Payout, PayoutEntry, Receipt, Store, User, WalletLedger
 from src.stores.dependencies import (
     AdminUserDep,
     StoreScopeDep,
@@ -86,7 +87,7 @@ def list_stores(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     search: str = Query(default=""),
-    user: AdminUserDep = None,  # type: ignore[assignment]
+    user: User = Depends(require_roles("admin", "super_admin")),
     db: Session = Depends(get_db),
 ):
     items = [_store_item(db, store) for store in _visible_stores(db, user)]

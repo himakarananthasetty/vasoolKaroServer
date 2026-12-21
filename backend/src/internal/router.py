@@ -19,15 +19,17 @@ class PushDispatchIn(BaseModel):
     notification_id: uuid.UUID
 
 
-@router.post("/push/dispatch")
-def push_dispatch(
-    body: PushDispatchIn,
-    authorization: str | None = Header(default=None),
-    db: Session = Depends(get_db),
-):
+def require_internal_token(authorization: str | None = Header(default=None)) -> None:
     expected = f"Bearer {get_settings().internal_service_token}"
     if authorization is None or not hmac.compare_digest(authorization.encode(), expected.encode()):
         raise Unauthorized()
+
+
+@router.post("/push/dispatch", dependencies=[Depends(require_internal_token)])
+def push_dispatch(
+    body: PushDispatchIn,
+    db: Session = Depends(get_db),
+):
     result = push_service.dispatch_notification_push(db, body.notification_id, sender=_web_push_sender)
     db.commit()
     return result

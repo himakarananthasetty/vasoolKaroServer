@@ -91,12 +91,12 @@ def register_user(
     return user, session, _raw_refresh_of(session)
 
 
-def register_staff(db: Session, *, email: str, password: str, full_name: str) -> User:
-    """Create a dashboard staff account (admin-backend-handoff §2).
+def register_staff(db: Session, *, email: str, password: str, full_name: str, actor: User) -> User:
+    """Create a dashboard staff account (super-admin-only, strict RBAC).
 
     Unlike ``register_user`` this never creates a session, never accepts a
-    role from the caller, and always assigns the default staff role ``admin``
-    server-side. The dashboard sends the new user back to the sign-in screen.
+    role from the caller, and assigns the default staff role ``admin``
+    server-side. Only a verified Super Admin caller may invoke this service.
     """
     if len(password) < 8:
         raise WeakPassword()
@@ -128,12 +128,12 @@ def register_staff(db: Session, *, email: str, password: str, full_name: str) ->
     db.add(UserRole(user_id=user.id, role="admin"))
     db.add(
         AuditLog(
-            actor_user_id=None,
-            actor_kind="public",
+            actor_user_id=actor.id,
+            actor_kind="admin",
             action="auth.register",
             entity_type="user",
             entity_id=str(user.id),
-            detail={"role": "admin"},
+            detail={"role": "admin", "actor_role": "super_admin", "target_user_id": str(user.id)},
         )
     )
     db.flush()
