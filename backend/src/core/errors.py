@@ -199,3 +199,30 @@ class ReportStoreAccessDenied(Forbidden):
 class ReportExportTooLarge(ReportValidationError):
     code = "export_too_large"
     message = "Export is limited to 50,000 rows. Narrow the date range and try again."
+
+
+class PayloadTooLarge(ApiError):
+    status_code = 413
+    code = "payload_too_large"
+    message = "Uploaded file is too large."
+
+
+class UnsupportedMediaType(ApiError):
+    status_code = 415
+    code = "unsupported_media_type"
+    message = "Unsupported media type."
+
+
+class OfferVersionConflict(Conflict):
+    code = "version_conflict"
+    message = "Offer was modified by another request."
+
+    def __init__(self, current: dict) -> None:
+        super().__init__(self.message, current=current)
+        self.current = current
+
+    def to_payload(self) -> dict:
+        payload = super().to_payload()
+        payload["current"] = self.current
+        payload["data"] = self.current
+        return payload

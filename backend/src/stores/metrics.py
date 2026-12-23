@@ -32,12 +32,16 @@ def receipt_store_condition(store_id: uuid.UUID) -> ColumnElement[bool]:
 
 def store_offer_ids(db: Session, store_id: uuid.UUID) -> list[uuid.UUID]:
     """Offers owned by retailers of this store (plus legacy receipt-attributed offers)."""
-    retailer_offer_ids = select(Offer.id).join(User, User.id == Offer.owner_id).where(User.store_id == store_id)
+    retailer_offer_ids = (
+        select(Offer.id)
+        .join(User, User.id == Offer.owner_id)
+        .where(User.store_id == store_id, Offer.deleted_at.is_(None))
+    )
     receipt_offer_ids = select(Receipt.offer_id).where(Receipt.store_id == store_id)
     return list(
         db.scalars(
             select(Offer.id)
-            .where(or_(Offer.id.in_(retailer_offer_ids), Offer.id.in_(receipt_offer_ids)))
+            .where(Offer.deleted_at.is_(None), or_(Offer.id.in_(retailer_offer_ids), Offer.id.in_(receipt_offer_ids)))
             .distinct()
         ).all()
     )

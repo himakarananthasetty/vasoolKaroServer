@@ -200,7 +200,7 @@ def set_store_offer_status(
     if offer_id not in store_offer_ids(db, store.id):
         raise NotFound("Offer not found in this store.")
     offer = db.get(Offer, offer_id)
-    if offer is None:
+    if offer is None or offer.deleted_at is not None:
         raise NotFound("Offer not found.")
     target_active = body.resolved_active
     now = datetime.now(UTC)
@@ -211,6 +211,7 @@ def set_store_offer_status(
             raise Conflict("Offer budget is exhausted and cannot be enabled.")
     before = offer.active
     offer.active = target_active
+    offer.version = int(offer.version or 1) + 1
     db.add(
         AuditLog(
             actor_user_id=actor.id,

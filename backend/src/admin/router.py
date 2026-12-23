@@ -10,6 +10,8 @@ from sqlalchemy.orm import Session
 from src.auth.dependencies import csrf_protect, require_roles  # load core.db/psycopg before crypto
 from src.admin import service
 from src.claims import images as receipt_images
+from src.offers import admin_service as offer_admin
+from src.offers.admin_service import AdminOfferCreateIn, AdminOfferUpdateIn
 from src.admin.schemas import (
     AdminCustomerCreateIn,
     AdminRetailerCreateIn,
@@ -229,13 +231,59 @@ def list_offers(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     search: str | None = Query(default=None, max_length=200),
-    status: str | None = Query(default=None, pattern="^(active|pending|expired)$"),
+    status: str | None = Query(default=None, pattern="^(active|inactive|pending|expired)$"),
+    sort_by: str | None = Query(default=None, max_length=40),
+    sort_order: str | None = Query(default=None, pattern="^(asc|desc)$"),
     user: User = _admin,
     db: Session = Depends(get_db),
 ):
-    result = service.list_offers(db, page=page, page_size=page_size, search=search, status=status)
+    result = offer_admin.list_offers(
+        db,
+        user,
+        page=page,
+        page_size=page_size,
+        search=search,
+        status=status,
+        sort_by=sort_by,
+        sort_order=sort_order,
+    )
     meta = page_meta(page, page_size, result["total"])
     return ok({"items": result["items"], "total": result["total"]}, message="Offers fetched successfully", meta=meta)
+
+
+@router.get("/admin/offers/{offer_id}")
+def get_offer(offer_id: uuid.UUID, user: User = _admin, db: Session = Depends(get_db)):
+    return ok(offer_admin.get_offer(db, user, offer_id), message="Offer fetched successfully")
+
+
+@router.post("/admin/offers", status_code=201, dependencies=[Depends(csrf_protect)])
+def create_offer(body: AdminOfferCreateIn, user: User = _admin, db: Session = Depends(get_db)):
+    check_rate_limit(
+        db, action="admin_offer_create", subject_kind="admin", subject_id=str(user.id), limit=60, window_seconds=3600
+    )
+    row = offer_admin.create_offer(db, user, body)
+    db.commit()
+    return ok(row, message="Offer created successfully")
+
+
+@router.patch("/admin/offers/{offer_id}", dependencies=[Depends(csrf_protect)])
+def update_offer(offer_id: uuid.UUID, body: AdminOfferUpdateIn, user: User = _admin, db: Session = Depends(get_db)):
+    check_rate_limit(
+        db, action="admin_offer_update", subject_kind="admin", subject_id=str(user.id), limit=120, window_seconds=3600
+    )
+    row = offer_admin.update_offer(db, user, offer_id, body)
+    db.commit()
+    return ok(row, message="Offer updated successfully")
+
+
+@router.delete("/admin/offers/{offer_id}", dependencies=[Depends(csrf_protect)])
+def delete_offer(offer_id: uuid.UUID, user: User = _admin, db: Session = Depends(get_db)):
+    check_rate_limit(
+        db, action="admin_offer_delete", subject_kind="admin", subject_id=str(user.id), limit=60, window_seconds=3600
+    )
+    row = offer_admin.delete_offer(db, user, offer_id)
+    db.commit()
+    return ok(row, message="Offer deleted successfully")
 
 
 # ---------------------------------------------------------------------------

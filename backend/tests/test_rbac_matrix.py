@@ -7,6 +7,7 @@ Every method/path must be classified and probed against each role:
 - retailer: retailer/admin/super_admin (shopper forbidden 403)
 - admin: admin/super_admin only (regular users + shopper/retailer forbidden 403)
 - super: super_admin only (admin + regular users forbidden 403)
+- app: shopper/retailer app users only (admin/super_admin forbidden 403)
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ USER = "user"
 RETAILER = "retailer"
 ADMIN = "admin"
 SUPER = "super"
+APP = "app"
 
 # Explicit complete matrix. Keeping this literal makes any new endpoint fail the
 # coverage assertion until its access category is audited and added here.
@@ -84,6 +86,20 @@ EXPECTED_ACCESS: dict[tuple[str, str], str] = {
     ("POST", "/todos"): USER,
     ("PATCH", "/todos/{todo_id}"): USER,
     ("DELETE", "/todos/{todo_id}"): USER,
+    # Service/application submissions and tickets (also see admin review routes)
+    ("POST", "/submissions"): APP,
+    ("GET", "/submissions/{submission_id}"): USER,
+    ("POST", "/submissions/{submission_id}/cancel"): USER,
+    ("GET", "/admin/submissions"): ADMIN,
+    ("POST", "/admin/submissions/{submission_id}/start-review"): ADMIN,
+    ("POST", "/admin/submissions/{submission_id}/approve"): ADMIN,
+    ("POST", "/admin/submissions/{submission_id}/reject"): ADMIN,
+    ("POST", "/submissions/{submission_id}/ticket"): USER,
+    ("GET", "/tickets"): USER,
+    ("GET", "/tickets/{ticket_id}"): USER,
+    ("PATCH", "/tickets/{ticket_id}"): USER,
+    ("GET", "/tickets/{ticket_id}/messages"): USER,
+    ("POST", "/tickets/{ticket_id}/messages"): USER,
     # Retailer business-management APIs (also admin/super_admin in current contract)
     ("GET", "/retailer/offers"): RETAILER,
     ("POST", "/retailer/offers"): RETAILER,
@@ -95,6 +111,10 @@ EXPECTED_ACCESS: dict[tuple[str, str], str] = {
     ("GET", "/admin/analytics/overview"): ADMIN,
     ("GET", "/admin/customers"): ADMIN,
     ("GET", "/admin/offers"): ADMIN,
+    ("GET", "/admin/offers/{offer_id}"): ADMIN,
+    ("POST", "/admin/offers"): ADMIN,
+    ("PATCH", "/admin/offers/{offer_id}"): ADMIN,
+    ("DELETE", "/admin/offers/{offer_id}"): ADMIN,
     ("GET", "/admin/retailers"): ADMIN,
     ("GET", "/admin/retailers/{retailer_id}"): ADMIN,
     ("GET", "/admin/payouts"): ADMIN,
@@ -230,7 +250,7 @@ def test_every_openapi_route_is_classified_and_matrix_matches(client):
     expected = set(EXPECTED_ACCESS)
     assert actual - expected == set(), f"Unclassified routes: {sorted(actual - expected)}"
     assert expected - actual == set(), f"Stale matrix entries: {sorted(expected - actual)}"
-    assert len(actual) == 134
+    assert len(actual) == 151
 
 
 def test_role_access_matrix_for_all_endpoints(client):
@@ -278,6 +298,9 @@ def test_role_access_matrix_for_all_endpoints(client):
         if access == USER:
             allowed_roles = all_roles
             denied_roles = set()
+        elif access == APP:
+            allowed_roles = {USER, RETAILER}
+            denied_roles = {ADMIN, SUPER}
         elif access == RETAILER:
             allowed_roles = {RETAILER, ADMIN, SUPER}
             denied_roles = {USER}

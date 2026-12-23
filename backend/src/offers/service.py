@@ -85,6 +85,7 @@ class OfferOut(BaseModel):
     starts_at: datetime
     ends_at: datetime
     active: bool
+    version: int = 1
 
     model_config = {"from_attributes": True}
 
@@ -118,6 +119,7 @@ def list_public_offers(
 ) -> dict:
     now = datetime.now(UTC)
     stmt = select(Offer).where(
+        Offer.deleted_at.is_(None),
         Offer.active.is_(True),
         Offer.ends_at > now,
         Offer.reserved_cents + Offer.spent_cents < Offer.budget_cents,
@@ -145,7 +147,7 @@ def list_public_offers(
 
 def get_public_offer(db: Session, offer_id: uuid.UUID, user: User) -> Offer:
     offer = db.get(Offer, offer_id)
-    if offer is None:
+    if offer is None or offer.deleted_at is not None:
         raise NotFound()
     if not _available(offer) and offer.owner_id != user.id:
         raise NotFound()
@@ -160,6 +162,7 @@ def create_offer(db: Session, owner: User, body: OfferCreateIn) -> Offer:
         raise ValidationError("ends_at must be after starts_at.")
     offer = Offer(
         owner_id=owner.id,
+        store_id=owner.store_id,
         merchant_name=body.merchant_name,
         merchant_address=body.merchant_address,
         title=body.title,
@@ -171,6 +174,7 @@ def create_offer(db: Session, owner: User, body: OfferCreateIn) -> Offer:
         per_user_limit=body.per_user_limit,
         starts_at=starts_at,
         ends_at=body.ends_at,
+        version=1,
     )
     db.add(offer)
     db.flush()
@@ -178,7 +182,9 @@ def create_offer(db: Session, owner: User, body: OfferCreateIn) -> Offer:
 
 
 def update_offer(db: Session, owner: User, offer_id: uuid.UUID, body: OfferUpdateIn) -> Offer:
-    offer = db.scalar(select(Offer).where(Offer.id == offer_id, Offer.owner_id == owner.id))
+    offer = db.scalar(
+        select(Offer).where(Offer.id == offer_id, Offer.owner_id == owner.id, Offer.deleted_at.is_(None))
+    )
     if offer is None:
         raise NotFound()
     data = body.model_dump(exclude_unset=True)
@@ -196,12 +202,15 @@ def update_offer(db: Session, owner: User, offer_id: uuid.UUID, body: OfferUpdat
     if "merchant_address" in data:
         # explicit null/empty clears the address
         setattr(offer, "merchant_address", data["merchant_address"] or None)
+    offer.version = int(offer.version or 1) + 1
     db.flush()
     return offer
 
 
 def list_retailer_offers(db: Session, owner: User) -> list[RetailerOfferOut]:
-    rows = db.scalars(select(Offer).where(Offer.owner_id == owner.id).order_by(Offer.created_at.desc())).all()
+    rows = db.scalars(
+        select(Offer).where(Offer.owner_id == owner.id, Offer.deleted_at.is_(None)).order_by(Offer.created_at.desc())
+    ).all()
     return [RetailerOfferOut.model_validate(o) for o in rows]
 
 
@@ -240,7 +249,7 @@ def activate_offer(db: Session, user: User, offer_id: uuid.UUID) -> OfferActivat
     """Record shopper intent to activate an offer. Idempotent; no cashback,
     ledger entry, budget reservation, or counter change."""
     offer = db.get(Offer, offer_id)
-    if offer is None:
+    if offer is None or offer.deleted_at is not None:
         raise NotFound()
     if not _available(offer):
         raise ValidationError("Offer is not currently available.")

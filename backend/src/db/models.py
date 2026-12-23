@@ -100,7 +100,9 @@ class UserRole(Base, TimestampMixin):
     user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="CASCADE"), primary_key=True
     )
-    role: Mapped[str] = mapped_column(Enum("shopper", "retailer", "admin", "super_admin", name="user_role"), primary_key=True)
+    role: Mapped[str] = mapped_column(
+        Enum("shopper", "retailer", "admin", "super_admin", "reviewer", name="user_role"), primary_key=True
+    )
 
     user = relationship("User", back_populates="roles")
 
@@ -141,6 +143,9 @@ class Offer(Base, TimestampMixin, UpdatedAtMixin):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
     owner_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="SET NULL"))
+    store_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_tenant.id", ondelete="SET NULL")
+    )
     merchant_name: Mapped[str] = mapped_column(String(80), nullable=False)
     merchant_address: Mapped[str | None] = mapped_column(String(140))
     title: Mapped[str] = mapped_column(String(120), nullable=False)
@@ -155,6 +160,8 @@ class Offer(Base, TimestampMixin, UpdatedAtMixin):
     starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    version: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"), default=1)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         CheckConstraint("ends_at > starts_at", name="chk_offers_window"),
@@ -233,6 +240,45 @@ class ReceiptImage(Base, TimestampMixin, UpdatedAtMixin):
         UniqueConstraint("receipt_id", name="uq_receipt_images_receipt"),
         CheckConstraint("size_bytes > 0", name="chk_receipt_image_size"),
         Index("idx_receipt_images_uploaded_by", "uploaded_by"),
+    )
+
+
+class Submission(Base, TimestampMixin, UpdatedAtMixin):
+    """Mobile app receipt/claim submission (pending/review workflow)."""
+
+    __tablename__ = "vasoolkaro_customer_submissions"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="CASCADE"), nullable=False
+    )
+    offer_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_offers.id", ondelete="RESTRICT"), nullable=False
+    )
+    store_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_tenant.id", ondelete="SET NULL")
+    )
+    amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="pending")
+    reason: Mapped[str | None] = mapped_column(Text)
+    metadata_json: Mapped[dict] = mapped_column("metadata", JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    image_storage_key: Mapped[str | None] = mapped_column(String(500))
+    image_original_filename: Mapped[str | None] = mapped_column(String(255))
+    image_content_type: Mapped[str | None] = mapped_column(String(100))
+    image_size_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    image_sha256: Mapped[str | None] = mapped_column(String(64))
+    reviewed_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="SET NULL")
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint("amount_cents > 0", name="chk_submissions_amount"),
+        UniqueConstraint("user_id", "idempotency_key", name="uq_submissions_user_idempotency"),
+        Index("idx_submissions_user_created", "user_id", "created_at"),
+        Index("idx_submissions_status_created", "status", "created_at"),
+        Index("idx_submissions_store_status", "store_id", "status"),
     )
 
 
@@ -425,13 +471,44 @@ class SupportRequest(Base, TimestampMixin, UpdatedAtMixin):
     topic: Mapped[str] = mapped_column(Enum("ACCOUNT", "CASHBACK", "OFFERS", "OTHER", name="support_topic"), nullable=False)
     message: Mapped[str] = mapped_column(String(2000), nullable=False)
     status: Mapped[str] = mapped_column(
-        Enum("OPEN", "ANSWERED", "CLOSED", name="support_status"), nullable=False, server_default="OPEN"
+        Enum("OPEN", "ANSWERED", "CLOSED", "IN_PROGRESS", "RESOLVED", name="support_status"),
+        nullable=False,
+        server_default="OPEN",
+    )
+    submission_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_submissions.id", ondelete="CASCADE"), unique=True
+    )
+    assigned_to: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="SET NULL")
+    )
+    store_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_tenant.id", ondelete="SET NULL")
     )
 
     __table_args__ = (
         Index("idx_support_user", "user_id", "created_at"),
         Index("idx_support_status", "status", "created_at"),
+        Index("idx_support_assigned_to", "assigned_to", "status"),
+        Index("idx_support_store_status", "store_id", "status", "created_at"),
     )
+
+
+class SupportMessage(Base, TimestampMixin):
+    """Append-only plain-text messages on a support ticket."""
+
+    __tablename__ = "vasoolkaro_customer_support_messages"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
+    ticket_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_support_requests.id", ondelete="CASCADE"), nullable=False
+    )
+    sender_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="CASCADE"), nullable=False
+    )
+    sender_role: Mapped[str] = mapped_column(String(20), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+
+    __table_args__ = (Index("idx_support_messages_ticket_created", "ticket_id", "created_at", "id"),)
 
 
 class Todo(Base, TimestampMixin):
