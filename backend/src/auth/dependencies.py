@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.core.db import get_db, set_audit_actor
-from src.core.errors import Forbidden, InvalidCredentials, Unauthorized
+from src.core.errors import Forbidden, InvalidCredentials, TermsNotAccepted, Unauthorized
 from src.core.security import verify_access_token
 from src.db.models import Session as UserSession
 from src.db.models import User, UserRole
@@ -22,6 +22,40 @@ SESSION_COOKIE = "vk_session"
 ACCESS_COOKIE = "vk_access"
 CSRF_COOKIE = "vk_csrf"
 CSRF_HEADER = "x-csrf-token"
+
+
+_TERMS_EXEMPT_EXACT = {
+    "/api/v1/terms/current",
+    "/api/v1/terms/status",
+    "/api/v1/auth/login",
+    "/api/v1/auth/logout",
+    "/api/v1/auth/signup",
+    "/api/v1/auth/refresh",
+    "/api/v1/auth/password/forgot",
+    "/api/v1/auth/password/recovery",
+    "/api/v1/auth/password/reset",
+    "/api/v1/auth/password/recovery/confirm",
+    "/api/v1/me",
+}
+
+
+def _terms_path_exempt(request: Request | None) -> bool:
+    if request is None:
+        return False
+    path = request.url.path.rstrip("/") or "/"
+    if path in _TERMS_EXEMPT_EXACT:
+        return True
+    parts = path.strip("/").split("/")
+    return len(parts) == 5 and parts[:3] == ["api", "v1", "terms"] and parts[4] == "accept"
+
+
+def _enforce_terms(db: Session, user: User, request: Request | None) -> None:
+    if _terms_path_exempt(request):
+        return
+    from src.terms.service import user_must_accept_terms  # noqa: PLC0415
+
+    if user_must_accept_terms(db, user):
+        raise TermsNotAccepted()
 
 
 def _client_ip(request: Request) -> str:
@@ -59,6 +93,7 @@ def get_current_user(
         session = db.get(UserSession, uuid.UUID(sid))
         if session is None or session.user_id != user.id or session.revoked_at is not None:
             raise Unauthorized()
+    _enforce_terms(db, user, request)
     set_audit_actor(db, user.id)
     return user
 
@@ -89,6 +124,9 @@ def get_user_session(
     session = db.get(UserSession, uuid.UUID(payload.get("sid", "00000000-0000-0000-0000-000000000000")))
     if session is None or session.revoked_at is not None:
         raise Unauthorized()
+    session_user = db.get(User, session.user_id)
+    if session_user is not None:
+        _enforce_terms(db, session_user, request)
     set_audit_actor(db, session.user_id)
     return session
 

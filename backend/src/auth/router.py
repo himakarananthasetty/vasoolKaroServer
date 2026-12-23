@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import ipaddress
+
 from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy.orm import Session
 
@@ -24,8 +26,37 @@ from src.core.errors import RateLimited
 from src.core.security import create_access_token_with_session
 from src.db.models import Session as UserSession
 from src.db.models import User
+from src.terms import service as terms_service
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+def _signup_platform(request: Request) -> str:
+    header = (request.headers.get("x-platform") or "").strip().lower()
+    if header in terms_service.PLATFORMS:
+        return header
+    agent = (request.headers.get("user-agent") or "").lower()
+    if any(token in agent for token in ("expo", "okhttp", "react-native", "mobile")):
+        return "mobile"
+    return "web"
+
+
+def _signup_ip(request: Request) -> str | None:
+    try:
+        return str(ipaddress.ip_address(client_ip(request)))
+    except ValueError:
+        return None
+
+
+def _record_signup_terms(db: Session, user: User, terms_id, request: Request) -> None:
+    terms_service.validate_signup_terms(
+        db,
+        user,
+        terms_id,
+        platform=_signup_platform(request),
+        ip_address=_signup_ip(request),
+        user_agent=(request.headers.get("user-agent") or "")[:500] or None,
+    )
 
 
 def _tokens(db: Session, user: User, session: UserSession, raw_refresh: str) -> TokenOut:
@@ -71,6 +102,7 @@ def signup(body: SignupIn, request: Request, db: Session = Depends(get_db)):
         business_name=body.business_name,
         date_of_birth=body.date_of_birth,
     )
+    _record_signup_terms(db, user, body.terms_id, request)
     db.commit()
     return _tokens(db, user, session, raw_refresh)
 
@@ -97,7 +129,8 @@ def register(
         window_seconds=900,
         error_factory=lambda wait: RateLimited("Too many registration attempts.", retry_after_seconds=wait),
     )
-    service.register_staff(db, email=body.email, password=body.password, full_name=body.full_name, actor=user)
+    created = service.register_staff(db, email=body.email, password=body.password, full_name=body.full_name, actor=user)
+    _record_signup_terms(db, created, body.terms_id, request)
     db.commit()
     return ok({}, message="Account created successfully")
 

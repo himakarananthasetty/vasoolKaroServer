@@ -15,6 +15,7 @@ class SignupIn(BaseModel):
     account_type: str = Field(default="shopper", pattern="^(shopper|retailer)$")
     business_name: str | None = Field(default=None, max_length=80)
     date_of_birth: date | None = None
+    terms_id: uuid.UUID | None = None
 
     @field_validator("full_name", "business_name")
     @classmethod
@@ -34,6 +35,7 @@ class RegisterIn(BaseModel):
     full_name: str = Field(min_length=2, max_length=80)
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
+    terms_id: uuid.UUID | None = None
 
     @field_validator("full_name")
     @classmethod

@@ -226,3 +226,13 @@ class OfferVersionConflict(Conflict):
         payload["current"] = self.current
         payload["data"] = self.current
         return payload
+
+
+class TermsNotAccepted(Forbidden):
+    code = "TERMS_NOT_ACCEPTED"
+    message = "Terms and conditions must be accepted."
+
+
+class TermsValidationError(ValidationError):
+    status_code = 422
+    code = "validation_error"

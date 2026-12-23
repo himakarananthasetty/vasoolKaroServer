@@ -23,7 +23,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import INET, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from src.db.base import Base, uuid7
@@ -749,4 +749,64 @@ class AdminCashbackTransaction(Base, TimestampMixin):
         UniqueConstraint("performed_by", "idempotency_key", name="uq_admin_cashback_tx_actor_key"),
         Index("idx_admin_cashback_tx_recipient", "recipient_id", "created_at"),
         Index("idx_admin_cashback_tx_actor", "performed_by", "created_at"),
+    )
+
+
+class Terms(Base, TimestampMixin):
+    """Versioned Terms & Conditions / Privacy Policy documents."""
+
+    __tablename__ = "vasoolkaro_customer_terms"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
+    doc_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    audience: Mapped[str] = mapped_column(String(20), nullable=False)
+    language_code: Mapped[str] = mapped_column(String(10), nullable=False)
+    version_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    change_note: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="draft", default="draft")
+    requires_accept: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"), default=True)
+    effective_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="RESTRICT"), nullable=False
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="SET NULL")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+    published_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="SET NULL")
+    )
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        UniqueConstraint("doc_type", "audience", "language_code", "version_no", name="uq_terms_key_version"),
+        Index("idx_terms_current_lookup", "doc_type", "audience", "language_code", "status", "effective_at"),
+    )
+
+
+class TermsAcceptance(Base):
+    """User acceptance of a specific terms version."""
+
+    __tablename__ = "vasoolkaro_customer_terms_acceptances"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
+    terms_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_terms.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="CASCADE"), nullable=False
+    )
+    accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    platform: Mapped[str] = mapped_column(String(10), nullable=False)
+    ip_address: Mapped[str | None] = mapped_column(INET)
+    user_agent: Mapped[str | None] = mapped_column(Text)
+
+    __table_args__ = (
+        UniqueConstraint("terms_id", "user_id", name="uq_terms_acceptance_user"),
+        Index("idx_terms_acceptances_user", "user_id", "accepted_at"),
     )

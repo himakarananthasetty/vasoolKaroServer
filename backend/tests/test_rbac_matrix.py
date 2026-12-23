@@ -176,6 +176,14 @@ EXPECTED_ACCESS: dict[tuple[str, str], str] = {
     ("GET", "/reports/offers"): ADMIN,
     ("GET", "/reports/payouts"): ADMIN,
     ("GET", "/reports/export"): ADMIN,
+    # Terms & Conditions
+    ("GET", "/terms/current"): PUBLIC,
+    ("GET", "/terms/status"): USER,
+    ("GET", "/terms"): SUPER,
+    ("POST", "/terms"): SUPER,
+    ("PATCH", "/terms/{terms_id}"): SUPER,
+    ("POST", "/terms/{terms_id}/publish"): SUPER,
+    ("POST", "/terms/{terms_id}/accept"): USER,
     # Super Admin only APIs
     ("POST", "/auth/register"): SUPER,
     ("GET", "/admin/audit-logs"): SUPER,
@@ -250,7 +258,7 @@ def test_every_openapi_route_is_classified_and_matrix_matches(client):
     expected = set(EXPECTED_ACCESS)
     assert actual - expected == set(), f"Unclassified routes: {sorted(actual - expected)}"
     assert expected - actual == set(), f"Stale matrix entries: {sorted(expected - actual)}"
-    assert len(actual) == 151
+    assert len(actual) == 158
 
 
 def test_role_access_matrix_for_all_endpoints(client):

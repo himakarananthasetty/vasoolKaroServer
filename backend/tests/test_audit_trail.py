@@ -44,6 +44,8 @@ PUBLIC_APP_TABLES = {
     "vasoolkaro_customer_admin_cashback_transactions",
     "vasoolkaro_customer_submissions",
     "vasoolkaro_customer_support_messages",
+    "vasoolkaro_customer_terms",
+    "vasoolkaro_customer_terms_acceptances",
 }
 
 
@@ -60,7 +62,7 @@ def test_all_application_tables_are_prefixed_and_models_match():
         for table in tables - {"master_vasoolkaro"}:
             assert table.startswith("vasoolkaro_customer_")
         assert conn.execute(text("SELECT count(*) FROM master_vasoolkaro")).scalar_one() == 1
-        assert conn.execute(text("SELECT version_num FROM master_vasoolkaro")).scalar_one() == "0018_offers_submissions_tickets"
+        assert conn.execute(text("SELECT version_num FROM master_vasoolkaro")).scalar_one() == "0019_terms_conditions"
 
     assert set(Base.metadata.tables) == PUBLIC_APP_TABLES
 

@@ -37,6 +37,7 @@ from src.stores.router import stores_router
 from src.stores.users_router import router as store_users_router
 from src.submissions.router import router as submissions_router
 from src.support.router import router as support_router
+from src.terms.router import router as terms_router
 from src.todos.router import router as todos_router
 from src.users.router import router as users_router
 from src.wallet.router import router as wallet_router
@@ -161,6 +162,7 @@ def create_app() -> FastAPI:
     app.include_router(store_cashback_grants_router, prefix="/api/v1")
     app.include_router(store_catalog_router, prefix="/api/v1")
     app.include_router(submissions_router, prefix="/api/v1")
+    app.include_router(terms_router, prefix="/api/v1")
     app.include_router(internal_router, prefix="/api/v1")
 
     @app.get("/metrics", include_in_schema=False)
