@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -12,6 +15,7 @@ from src.admin.router import router as admin_router
 from src.admin.users_router import router as admin_users_router
 from src.auth.router import router as auth_router
 from src.claims.router import router as claims_router
+from src.core.audit_maintenance import ensure_audit_partitions
 from src.core.config import get_settings
 from src.core.db import SessionLocal
 from src.core.errors import ApiError
@@ -40,8 +44,16 @@ settings = get_settings()
 setup_logging()
 
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    # Roll the audit partition horizon forward once per process/day; failures
+    # are logged by type only and do not block startup (default partition catches rows).
+    ensure_audit_partitions()
+    yield
+
+
 def create_app() -> FastAPI:
-    app = FastAPI(title=settings.app_name, version="1.0.0")
+    app = FastAPI(title=settings.app_name, version="1.0.0", lifespan=_lifespan)
     # Trust X-Forwarded-* only from trusted proxies (nginx); run uvicorn with --proxy-headers in prod.
     app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=list(settings.trusted_proxy_hosts))
     app.add_middleware(

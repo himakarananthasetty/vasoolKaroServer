@@ -73,6 +73,14 @@ class Settings(BaseSettings):
     receipt_image_max_bytes: int = 10 * 1024 * 1024
     receipt_image_dir: str = "data/receipt_images"
 
+    # Retention windows for operational/audit data (days; rate-limit events use
+    # rate_limit_retention_seconds above).
+    audit_log_retention_days: int = 365
+    audit_meta_retention_days: int = 365
+    audit_alert_retention_days: int = 365
+    session_retention_days: int = 30
+    password_reset_token_retention_days: int = 7
+
 
 @lru_cache
 def get_settings() -> Settings:

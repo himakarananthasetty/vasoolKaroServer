@@ -28,7 +28,7 @@ from src.core.db import engine  # noqa: E402
 
 def main() -> int:
     with engine.begin() as conn:
-        conn.execute(text("SELECT audit_central.create_partitions(3)"))
+        conn.execute(text("SELECT audit_central.create_partitions(12)"))
         synced = conn.execute(text("SELECT * FROM audit_central.sync_all()")).all()
         errors = [row for row in synced if str(row.result).startswith("ERROR")]
         try:
@@ -51,6 +51,15 @@ END $$;"""
                 "FROM audit_central.vasoolkaro_customer_audit_coverage ORDER BY schema_name, table_name"
             )
         ).all()
+        default_rows = conn.execute(
+            text("SELECT count(*) FROM audit_central.vasoolkaro_customer_audit_log_default")
+        ).scalar_one()
+        alerts = conn.execute(
+            text(
+                "SELECT alert_type, source_schema, source_table, action, alerted_at "
+                "FROM audit_central.vasoolkaro_customer_audit_alerts ORDER BY id DESC LIMIT 5"
+            )
+        ).all()
 
     for row in coverage:
         print(f"{row.schema_name}.{row.table_name} [{row.module}] {row.status}")
@@ -61,6 +70,20 @@ END $$;"""
     not_audited = [row for row in coverage if row.status != "AUDITED"]
     if not_audited:
         print(f"{len(not_audited)} table(s) are not fully audited", file=sys.stderr)
+        return 1
+    if alerts:
+        print("recent audit alerts:")
+        for alert in alerts:
+            print(
+                f"  {alert.alert_type}: {alert.source_schema}.{alert.source_table} "
+                f"{alert.action} at {alert.alerted_at}"
+            )
+    if int(default_rows) > 0:
+        print(
+            f"DEFAULT PARTITION ALERT: {int(default_rows)} audit row(s) landed in "
+            "audit_central.vasoolkaro_customer_audit_log_default; create partitions or investigate",
+            file=sys.stderr,
+        )
         return 1
     print(f"audit_central ready: {len(coverage)} table(s) audited")
     return 0
