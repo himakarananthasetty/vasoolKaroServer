@@ -13,16 +13,16 @@ from sqlalchemy import inspect, text
 from src.core.db import SessionLocal
 
 CRITICAL = [
-    "users",
-    "user_roles",
-    "offers",
-    "receipts",
-    "wallet_ledger",
-    "payouts",
-    "payout_entries",
-    "audit_log",
-    "system_settings",
-    "sessions",
+    "vasoolkaro_customer_app_user",
+    "vasoolkaro_customer_user_roles",
+    "vasoolkaro_customer_offers",
+    "vasoolkaro_customer_receipts",
+    "vasoolkaro_customer_wallet_ledger",
+    "vasoolkaro_customer_payouts",
+    "vasoolkaro_customer_payout_entries",
+    "vasoolkaro_customer_audit_log",
+    "vasoolkaro_customer_system_settings",
+    "vasoolkaro_customer_sessions",
 ]
 
 
@@ -56,8 +56,8 @@ def main() -> int:
         wallet_ok = (
             db.execute(
                 text(
-                    "SELECT count(*) FROM (SELECT user_id, sum(amount_cents) s FROM public.wallet_ledger GROUP BY user_id) a "
-                    "JOIN (SELECT user_id, sum(amount_cents) s FROM drill.wallet_ledger GROUP BY user_id) b "
+                    "SELECT count(*) FROM (SELECT user_id, sum(amount_cents) s FROM public.vasoolkaro_customer_wallet_ledger GROUP BY user_id) a "
+                    "JOIN (SELECT user_id, sum(amount_cents) s FROM drill.vasoolkaro_customer_wallet_ledger GROUP BY user_id) b "
                     "USING(user_id) WHERE a.s <> b.s"
                 )
             ).scalar()
@@ -67,7 +67,7 @@ def main() -> int:
         # referential checks on restored copy
         fk_ok = (
             db.execute(
-                text("SELECT count(*) FROM drill.wallet_ledger l LEFT JOIN drill.users u ON u.id=l.user_id WHERE u.id IS NULL")
+                text("SELECT count(*) FROM drill.vasoolkaro_customer_wallet_ledger l LEFT JOIN drill.vasoolkaro_customer_app_user u ON u.id=l.user_id WHERE u.id IS NULL")
             ).scalar()
             == 0
         )

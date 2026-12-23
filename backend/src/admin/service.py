@@ -456,9 +456,9 @@ def _balances_for_users(db: Session, user_ids: list[uuid.UUID]) -> dict[uuid.UUI
             """
             SELECT l.user_id,
               COALESCE(SUM(CASE WHEN pe.ledger_id IS NULL THEN l.amount_cents ELSE 0 END), 0) AS available
-            FROM wallet_ledger l
-            LEFT JOIN payout_entries pe ON pe.ledger_id = l.id
-            LEFT JOIN payouts p ON p.id = pe.payout_id
+            FROM vasoolkaro_customer_wallet_ledger l
+            LEFT JOIN vasoolkaro_customer_payout_entries pe ON pe.ledger_id = l.id
+            LEFT JOIN vasoolkaro_customer_payouts p ON p.id = pe.payout_id
             WHERE l.user_id = ANY(:ids)
             GROUP BY l.user_id
             """

@@ -68,9 +68,9 @@ def get_balance(db: Session, user: User) -> WalletBalanceOut:
               COALESCE(SUM(CASE WHEN pe.ledger_id IS NOT NULL AND p.status = 'REQUESTED'
                                 THEN l.amount_cents ELSE 0 END), 0) AS pending,
               COALESCE(SUM(CASE WHEN l.amount_cents > 0 THEN l.amount_cents ELSE 0 END), 0) AS lifetime
-            FROM wallet_ledger l
-            LEFT JOIN payout_entries pe ON pe.ledger_id = l.id
-            LEFT JOIN payouts p ON p.id = pe.payout_id
+            FROM vasoolkaro_customer_wallet_ledger l
+            LEFT JOIN vasoolkaro_customer_payout_entries pe ON pe.ledger_id = l.id
+            LEFT JOIN vasoolkaro_customer_payouts p ON p.id = pe.payout_id
             WHERE l.user_id = :uid
             """
         ),

@@ -1,4 +1,4 @@
-"""SQLAlchemy models for the VasoolKaro schema (17 tables)."""
+"""SQLAlchemy models for the VasoolKaro schema (27 tables, vasoolkaro_customer_*)."""
 
 import uuid
 from datetime import date, datetime
@@ -44,7 +44,7 @@ class UpdatedAtMixin:
 
 
 class User(Base, TimestampMixin, UpdatedAtMixin):
-    __tablename__ = "users"
+    __tablename__ = "vasoolkaro_customer_app_user"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
     email: Mapped[str] = mapped_column(Text, nullable=False)
@@ -55,13 +55,15 @@ class User(Base, TimestampMixin, UpdatedAtMixin):
     )
     business_name: Mapped[str | None] = mapped_column(String(80))
     # Store attribution for retailer accounts (the retailer → store link).
-    store_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("stores.id", ondelete="SET NULL"))
+    store_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("vasoolkaro_customer_tenant.id", ondelete="SET NULL"))
     phone_number: Mapped[str | None] = mapped_column(String(20))
     date_of_birth: Mapped[date | None] = mapped_column(Date)
     address: Mapped[str | None] = mapped_column(String(200))
     avatar_path: Mapped[str | None] = mapped_column(Text)
     referral_code: Mapped[str] = mapped_column(String(8), nullable=False, unique=True)
-    referred_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
+    referred_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="SET NULL")
+    )
     notify_offers: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
     notify_receipts: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
     marketing_opt_in: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
@@ -93,19 +95,23 @@ class User(Base, TimestampMixin, UpdatedAtMixin):
 
 
 class UserRole(Base, TimestampMixin):
-    __tablename__ = "user_roles"
+    __tablename__ = "vasoolkaro_customer_user_roles"
 
-    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="CASCADE"), primary_key=True
+    )
     role: Mapped[str] = mapped_column(Enum("shopper", "retailer", "admin", "super_admin", name="user_role"), primary_key=True)
 
     user = relationship("User", back_populates="roles")
 
 
 class Session(Base, TimestampMixin):
-    __tablename__ = "sessions"
+    __tablename__ = "vasoolkaro_customer_sessions"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
-    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="CASCADE"), nullable=False
+    )
     token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     user_agent: Mapped[str | None] = mapped_column(Text)
     ip_address: Mapped[str | None] = mapped_column(String(64))
@@ -117,10 +123,12 @@ class Session(Base, TimestampMixin):
 
 
 class PasswordResetToken(Base, TimestampMixin):
-    __tablename__ = "password_reset_tokens"
+    __tablename__ = "vasoolkaro_customer_password_reset_tokens"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
-    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="CASCADE"), nullable=False
+    )
     token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -129,10 +137,10 @@ class PasswordResetToken(Base, TimestampMixin):
 
 
 class Offer(Base, TimestampMixin, UpdatedAtMixin):
-    __tablename__ = "offers"
+    __tablename__ = "vasoolkaro_customer_offers"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
-    owner_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="SET NULL"))
     merchant_name: Mapped[str] = mapped_column(String(80), nullable=False)
     merchant_address: Mapped[str | None] = mapped_column(String(140))
     title: Mapped[str] = mapped_column(String(120), nullable=False)
@@ -161,12 +169,16 @@ class Offer(Base, TimestampMixin, UpdatedAtMixin):
 
 
 class Receipt(Base, TimestampMixin):
-    __tablename__ = "receipts"
+    __tablename__ = "vasoolkaro_customer_receipts"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
-    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    offer_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("offers.id", ondelete="RESTRICT"), nullable=False)
-    store_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("stores.id", ondelete="SET NULL"))
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="CASCADE"), nullable=False
+    )
+    offer_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_offers.id", ondelete="RESTRICT"), nullable=False
+    )
+    store_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("vasoolkaro_customer_tenant.id", ondelete="SET NULL"))
     merchant_name: Mapped[str] = mapped_column(String(80), nullable=False)
     purchase_date: Mapped[date] = mapped_column(Date, nullable=False)
     total_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -202,11 +214,11 @@ class Receipt(Base, TimestampMixin):
 class ReceiptImage(Base, TimestampMixin, UpdatedAtMixin):
     """Evidence image metadata for a receipt; bytes live in the storage adapter."""
 
-    __tablename__ = "receipt_images"
+    __tablename__ = "vasoolkaro_customer_receipt_images"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
     receipt_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("receipts.id", ondelete="CASCADE"), nullable=False
+        Uuid, ForeignKey("vasoolkaro_customer_receipts.id", ondelete="CASCADE"), nullable=False
     )
     storage_key: Mapped[str] = mapped_column(String(500), nullable=False, unique=True)
     original_filename: Mapped[str | None] = mapped_column(String(255))
@@ -214,7 +226,7 @@ class ReceiptImage(Base, TimestampMixin, UpdatedAtMixin):
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     uploaded_by: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="RESTRICT"), nullable=False
     )
 
     __table_args__ = (
@@ -225,11 +237,13 @@ class ReceiptImage(Base, TimestampMixin, UpdatedAtMixin):
 
 
 class WalletLedger(Base, TimestampMixin):
-    __tablename__ = "wallet_ledger"
+    __tablename__ = "vasoolkaro_customer_wallet_ledger"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
-    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
-    store_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("stores.id", ondelete="SET NULL"))
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="RESTRICT"), nullable=False
+    )
+    store_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("vasoolkaro_customer_tenant.id", ondelete="SET NULL"))
     entry_type: Mapped[str] = mapped_column(
         Enum(
             "RECEIPT_CASHBACK",
@@ -248,7 +262,9 @@ class WalletLedger(Base, TimestampMixin):
     reference_key: Mapped[str] = mapped_column(String(120), nullable=False, unique=True)
     description: Mapped[str | None] = mapped_column(String(200))
     transaction_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
-    reversal_of: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("wallet_ledger.id", use_alter=True))
+    reversal_of: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_wallet_ledger.id", use_alter=True)
+    )
 
     __table_args__ = (
         CheckConstraint(
@@ -263,10 +279,12 @@ class WalletLedger(Base, TimestampMixin):
 
 
 class Payout(Base, TimestampMixin):
-    __tablename__ = "payouts"
+    __tablename__ = "vasoolkaro_customer_payouts"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
-    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="RESTRICT"), nullable=False
+    )
     method: Mapped[str] = mapped_column(Enum("UPI", "CASH", name="payout_method"), nullable=False)
     upi_id: Mapped[str | None] = mapped_column(String(100))
     amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -312,22 +330,30 @@ class Payout(Base, TimestampMixin):
 
 
 class PayoutEntry(Base):
-    __tablename__ = "payout_entries"
+    __tablename__ = "vasoolkaro_customer_payout_entries"
 
-    ledger_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("wallet_ledger.id", ondelete="CASCADE"), primary_key=True)
-    payout_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("payouts.id", ondelete="CASCADE"), nullable=False)
+    ledger_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_wallet_ledger.id", ondelete="CASCADE"), primary_key=True
+    )
+    payout_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_payouts.id", ondelete="CASCADE"), nullable=False
+    )
 
     __table_args__ = (Index("idx_payout_entries_payout", "payout_id"),)
 
 
 class ReferralBonus(Base, TimestampMixin):
-    __tablename__ = "referral_bonuses"
+    __tablename__ = "vasoolkaro_customer_referral_bonuses"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
-    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="CASCADE"), nullable=False
+    )
     amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
     reason: Mapped[str] = mapped_column(Enum("INVITE_ACCEPTED", "INVITE_SENT", name="referral_reason"), nullable=False)
-    counterpart_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    counterpart_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="RESTRICT"), nullable=False
+    )
 
     __table_args__ = (
         CheckConstraint("amount_cents > 0", name="chk_referral_amount"),
@@ -337,11 +363,15 @@ class ReferralBonus(Base, TimestampMixin):
 
 
 class SavedOffer(Base, TimestampMixin):
-    __tablename__ = "saved_offers"
+    __tablename__ = "vasoolkaro_customer_saved_offers"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
-    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    offer_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("offers.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="CASCADE"), nullable=False
+    )
+    offer_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_offers.id", ondelete="CASCADE"), nullable=False
+    )
 
     __table_args__ = (
         UniqueConstraint("user_id", "offer_id", name="uq_saved_offers"),
@@ -350,12 +380,16 @@ class SavedOffer(Base, TimestampMixin):
 
 
 class Notification(Base, TimestampMixin):
-    __tablename__ = "notifications"
+    __tablename__ = "vasoolkaro_customer_notifications"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
-    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="CASCADE"), nullable=False
+    )
     kind: Mapped[str] = mapped_column(Enum("RECEIPT_APPROVED", "RECEIPT_REJECTED", name="notification_kind"), nullable=False)
-    receipt_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("receipts.id", ondelete="CASCADE"), nullable=False)
+    receipt_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_receipts.id", ondelete="CASCADE"), nullable=False
+    )
     merchant_name: Mapped[str] = mapped_column(String(80), nullable=False)
     cashback_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -368,10 +402,12 @@ class Notification(Base, TimestampMixin):
 
 
 class PushSubscription(Base, TimestampMixin):
-    __tablename__ = "push_subscriptions"
+    __tablename__ = "vasoolkaro_customer_push_subscriptions"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
-    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="CASCADE"), nullable=False
+    )
     endpoint: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
     p256dh: Mapped[str] = mapped_column(String(256), nullable=False)
     auth_key: Mapped[str] = mapped_column(String(256), nullable=False)
@@ -380,10 +416,12 @@ class PushSubscription(Base, TimestampMixin):
 
 
 class SupportRequest(Base, TimestampMixin, UpdatedAtMixin):
-    __tablename__ = "support_requests"
+    __tablename__ = "vasoolkaro_customer_support_requests"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
-    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="CASCADE"), nullable=False
+    )
     topic: Mapped[str] = mapped_column(Enum("ACCOUNT", "CASHBACK", "OFFERS", "OTHER", name="support_topic"), nullable=False)
     message: Mapped[str] = mapped_column(String(2000), nullable=False)
     status: Mapped[str] = mapped_column(
@@ -397,10 +435,12 @@ class SupportRequest(Base, TimestampMixin, UpdatedAtMixin):
 
 
 class Todo(Base, TimestampMixin):
-    __tablename__ = "todos"
+    __tablename__ = "vasoolkaro_customer_todos"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
-    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="CASCADE"), nullable=False
+    )
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     due_on: Mapped[date] = mapped_column(Date, nullable=False)
     completed: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
@@ -409,7 +449,7 @@ class Todo(Base, TimestampMixin):
 
 
 class RateLimitEvent(Base):
-    __tablename__ = "rate_limit_events"
+    __tablename__ = "vasoolkaro_customer_rate_limit_events"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     subject_kind: Mapped[str] = mapped_column(String(20), nullable=False)
@@ -421,11 +461,13 @@ class RateLimitEvent(Base):
 
 
 class AuditLog(Base):
-    __tablename__ = "audit_log"
+    __tablename__ = "vasoolkaro_customer_audit_log"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
-    store_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("stores.id", ondelete="SET NULL"))
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="SET NULL")
+    )
+    store_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("vasoolkaro_customer_tenant.id", ondelete="SET NULL"))
     actor_kind: Mapped[str] = mapped_column(String(20), nullable=False)
     action: Mapped[str] = mapped_column(String(60), nullable=False)
     entity_type: Mapped[str] = mapped_column(String(40), nullable=False)
@@ -442,25 +484,29 @@ class AuditLog(Base):
 class SystemSetting(Base):
     """Server-controlled boolean feature toggles (admin-backend-handoff §14)."""
 
-    __tablename__ = "system_settings"
+    __tablename__ = "vasoolkaro_customer_system_settings"
 
     key: Mapped[str] = mapped_column(String(120), primary_key=True)
     label: Mapped[str] = mapped_column(String(120), nullable=False, server_default="")
     description: Mapped[str] = mapped_column(String(500), nullable=False, server_default="")
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
     value_type: Mapped[str] = mapped_column(String(20), nullable=False, server_default="boolean")
-    updated_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="SET NULL")
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
     )
 
 
 class OfferActivation(Base, TimestampMixin):
-    __tablename__ = "offer_activations"
+    __tablename__ = "vasoolkaro_customer_offer_activations"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
-    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    offer_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("offers.id"), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="CASCADE"), nullable=False
+    )
+    offer_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("vasoolkaro_customer_offers.id"), nullable=False)
 
     __table_args__ = (
         UniqueConstraint("user_id", "offer_id", name="uq_offer_activation_user_offer"),
@@ -474,9 +520,11 @@ class UserLocation(Base, TimestampMixin, UpdatedAtMixin):
     Private to its owner: no list/read endpoint exposes other users' rows.
     """
 
-    __tablename__ = "user_locations"
+    __tablename__ = "vasoolkaro_customer_user_locations"
 
-    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="CASCADE"), primary_key=True
+    )
     latitude: Mapped[float] = mapped_column(Numeric(9, 6), nullable=False)
     longitude: Mapped[float] = mapped_column(Numeric(9, 6), nullable=False)
     accuracy_meters: Mapped[float | None] = mapped_column(Double)
@@ -491,7 +539,7 @@ class UserLocation(Base, TimestampMixin, UpdatedAtMixin):
 class Store(Base, TimestampMixin, UpdatedAtMixin):
     """A store/workspace that scopes admin access and financial reporting."""
 
-    __tablename__ = "stores"
+    __tablename__ = "vasoolkaro_customer_tenant"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
@@ -508,11 +556,17 @@ class Store(Base, TimestampMixin, UpdatedAtMixin):
 class AdminStoreAssignment(Base, TimestampMixin):
     """Which stores an admin may access; super admins are global by role."""
 
-    __tablename__ = "admin_store_assignments"
+    __tablename__ = "vasoolkaro_customer_admin_store_assignments"
 
-    admin_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
-    store_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("stores.id", ondelete="CASCADE"), primary_key=True)
-    assigned_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
+    admin_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="CASCADE"), primary_key=True
+    )
+    store_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_tenant.id", ondelete="CASCADE"), primary_key=True
+    )
+    assigned_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="SET NULL")
+    )
     assigned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (Index("idx_admin_store_store", "store_id"),)
@@ -521,11 +575,15 @@ class AdminStoreAssignment(Base, TimestampMixin):
 class StoreAccessHistory(Base):
     """Tracked store access events; backs firstAccess/lastAccess/visits."""
 
-    __tablename__ = "store_access_history"
+    __tablename__ = "vasoolkaro_customer_store_access_history"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    store_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("stores.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="CASCADE"), nullable=False
+    )
+    store_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_tenant.id", ondelete="CASCADE"), nullable=False
+    )
     accessed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (Index("idx_access_history_store_user", "store_id", "user_id", "accessed_at"),)
@@ -534,11 +592,15 @@ class StoreAccessHistory(Base):
 class ReceiptReviewHistory(Base):
     """Immutable audit of receipt status transitions."""
 
-    __tablename__ = "receipt_review_history"
+    __tablename__ = "vasoolkaro_customer_receipt_review_history"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    receipt_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("receipts.id", ondelete="CASCADE"), nullable=False)
-    reviewer_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
+    receipt_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_receipts.id", ondelete="CASCADE"), nullable=False
+    )
+    reviewer_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="SET NULL")
+    )
     from_status: Mapped[str] = mapped_column(String(20), nullable=False)
     to_status: Mapped[str] = mapped_column(String(20), nullable=False)
     reason: Mapped[str | None] = mapped_column(Text)
@@ -550,19 +612,25 @@ class ReceiptReviewHistory(Base):
 class CashbackTransaction(Base, TimestampMixin):
     """Store-scoped grant/revoke record; the ledger row is appended atomically."""
 
-    __tablename__ = "cashback_transactions"
+    __tablename__ = "vasoolkaro_customer_cashback_transactions"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
-    store_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("stores.id", ondelete="RESTRICT"), nullable=False)
+    store_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_tenant.id", ondelete="RESTRICT"), nullable=False
+    )
     recipient_type: Mapped[str] = mapped_column(String(10), nullable=False)
     recipient_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
     direction: Mapped[str] = mapped_column(String(10), nullable=False)
     reason: Mapped[str] = mapped_column(String(200), nullable=False)
     idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
-    source_transaction_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("cashback_transactions.id"))
+    source_transaction_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_cashback_transactions.id")
+    )
     ledger_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
-    performed_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
+    performed_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="SET NULL")
+    )
     previous_balance_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
     balance_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
@@ -578,20 +646,22 @@ class CashbackTransaction(Base, TimestampMixin):
 class AdminCashbackTransaction(Base, TimestampMixin):
     """Platform-scoped admin grant/revoke record; ledger row appended atomically."""
 
-    __tablename__ = "admin_cashback_transactions"
+    __tablename__ = "vasoolkaro_customer_admin_cashback_transactions"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
-    recipient_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    recipient_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="RESTRICT"), nullable=False
+    )
     amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
     direction: Mapped[str] = mapped_column(String(10), nullable=False)
     reason: Mapped[str] = mapped_column(String(200), nullable=False)
     idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False)
     source_transaction_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("admin_cashback_transactions.id")
+        Uuid, ForeignKey("vasoolkaro_customer_admin_cashback_transactions.id")
     )
     ledger_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     performed_by: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="RESTRICT"), nullable=False
     )
     previous_balance_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
     balance_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)

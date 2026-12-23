@@ -9,7 +9,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src.core.db import get_db
+from src.core.db import get_db, set_audit_actor
 from src.core.errors import Forbidden, InvalidCredentials, Unauthorized
 from src.core.security import verify_access_token
 from src.db.models import Session as UserSession
@@ -59,6 +59,7 @@ def get_current_user(
         session = db.get(UserSession, uuid.UUID(sid))
         if session is None or session.user_id != user.id or session.revoked_at is not None:
             raise Unauthorized()
+    set_audit_actor(db, user.id)
     return user
 
 
@@ -88,6 +89,7 @@ def get_user_session(
     session = db.get(UserSession, uuid.UUID(payload.get("sid", "00000000-0000-0000-0000-000000000000")))
     if session is None or session.revoked_at is not None:
         raise Unauthorized()
+    set_audit_actor(db, session.user_id)
     return session
 
 

@@ -23,6 +23,8 @@ def lock_account(db: Session, user_id: uuid.UUID | str) -> None:
 
 
 def account_is_active(db: Session, user_id: uuid.UUID | str) -> bool:
-    return (
-        db.execute(text("SELECT 1 FROM users WHERE id = :id AND deleted_at IS NULL"), {"id": str(user_id)}).first() is not None
-    )
+    row = db.execute(
+        text("SELECT 1 FROM vasoolkaro_customer_app_user WHERE id = :id AND deleted_at IS NULL"),
+        {"id": str(user_id)},
+    ).first()
+    return row is not None

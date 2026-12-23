@@ -1,6 +1,6 @@
 from collections.abc import Generator
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.core.config import get_settings
@@ -19,6 +19,16 @@ engine = create_engine(
 )
 
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, future=True)
+
+
+def set_audit_actor(db: Session, user_id: object | None) -> None:
+    """Expose the authenticated actor to audit triggers for this transaction.
+
+    The setting is transaction-local (``is_local=true``) and is read by the
+    ``audit_central.capture`` trigger through ``current_setting('app.user_id')``.
+    """
+    value = "" if user_id is None else str(user_id)
+    db.execute(text("SELECT set_config('app.user_id', :uid, true)"), {"uid": value})
 
 
 def get_db() -> Generator[Session, None, None]:

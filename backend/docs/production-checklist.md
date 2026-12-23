@@ -14,3 +14,4 @@ Repo does NOT verify your live environment. Run `scripts/verify_deployment.sh` +
 - backup + restore drill (docs/backup-recovery.md).
 - metrics scrape auth (docs/metrics.md); no secrets in logs.
 - rate-limit pruning schedule (docs/rate-limit-cleanup.md).
+- `audit_central` coverage 28/28 `AUDITED`; run `python -m scripts.sync_audit_triggers` as superuser once + monthly for DDL event trigger and partitions; verify `SELECT * FROM audit_central.vasoolkaro_customer_audit_coverage` and append-only audit/meta tables; backup/restore audit schema with the database. All tables are audited including sessions/tokens/audit tables (no exclusions); treat the audit schema as sensitive.

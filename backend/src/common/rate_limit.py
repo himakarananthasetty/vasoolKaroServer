@@ -81,8 +81,9 @@ def prune_rate_limit_events(db: Session, *, retention_seconds: int, batch_size: 
     while True:
         res = db.execute(
             _text(
-                "DELETE FROM rate_limit_events WHERE id IN "
-                "(SELECT id FROM rate_limit_events WHERE occurred_at < :cutoff ORDER BY occurred_at LIMIT :n)"
+                "DELETE FROM vasoolkaro_customer_rate_limit_events WHERE id IN "
+                "(SELECT id FROM vasoolkaro_customer_rate_limit_events "
+                "WHERE occurred_at < :cutoff ORDER BY occurred_at LIMIT :n)"
             ),
             {"cutoff": cutoff, "n": batch_size},
         )

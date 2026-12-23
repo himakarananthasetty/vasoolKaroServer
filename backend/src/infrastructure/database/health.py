@@ -74,10 +74,10 @@ async def the_schema_is_current() -> None:
 
     async for session in async_session():
         try:
-            stamped = await session.execute(text("SELECT version_num FROM alembic_version"))
+            stamped = await session.execute(text("SELECT version_num FROM master_vasoolkaro"))
         except ProgrammingError as error:
             raise RuntimeError(
-                f"the database has no alembic_version table, so it was never migrated; "
+                f"the database has no master_vasoolkaro table, so it was never migrated; "
                 f"the code expects {', '.join(sorted(heads))}"
             ) from error
 

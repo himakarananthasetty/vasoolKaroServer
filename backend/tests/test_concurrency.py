@@ -122,8 +122,11 @@ def test_wallet_ledger_immutable_against_concurrent_writes():
                 errs.append(type(exc).__name__)
 
     threads = [
-        threading.Thread(target=mutator, args=("UPDATE wallet_ledger SET amount_cents=amount_cents+1 WHERE id=:i",)),
-        threading.Thread(target=mutator, args=("DELETE FROM wallet_ledger WHERE id=:i",)),
+        threading.Thread(
+            target=mutator,
+            args=("UPDATE vasoolkaro_customer_wallet_ledger SET amount_cents=amount_cents+1 WHERE id=:i",),
+        ),
+        threading.Thread(target=mutator, args=("DELETE FROM vasoolkaro_customer_wallet_ledger WHERE id=:i",)),
     ]
     for t in threads:
         t.start()

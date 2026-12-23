@@ -321,18 +321,21 @@ def test_wallet_ledger_is_immutable_db(client, shopper, offer):
     )
     with SessionLocal() as db:
         # create a row via a real claim path already happened; try to mutate
-        row = db.execute(_t("SELECT id FROM wallet_ledger LIMIT 1")).first()
+        row = db.execute(_t("SELECT id FROM vasoolkaro_customer_wallet_ledger LIMIT 1")).first()
         if row is None:
             return
         lid = str(row[0])
         import pytest
 
         with pytest.raises(Exception):
-            db.execute(_t("UPDATE wallet_ledger SET amount_cents = amount_cents + 1 WHERE id = :i"), {"i": lid})
+            db.execute(
+                _t("UPDATE vasoolkaro_customer_wallet_ledger SET amount_cents = amount_cents + 1 WHERE id = :i"),
+                {"i": lid},
+            )
             db.commit()
         db.rollback()
         with pytest.raises(Exception):
-            db.execute(_t("DELETE FROM wallet_ledger WHERE id = :i"), {"i": lid})
+            db.execute(_t("DELETE FROM vasoolkaro_customer_wallet_ledger WHERE id = :i"), {"i": lid})
             db.commit()
         db.rollback()
 
