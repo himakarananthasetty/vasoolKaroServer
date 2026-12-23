@@ -3,13 +3,13 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, select, text
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.core.errors import NotFound, ValidationError
-from src.db.models import Offer, OfferActivation, Receipt, User
+from src.core.errors import Forbidden, NotFound, OfferHasClaims, OfferVersionConflict, ValidationError
+from src.db.models import AdminStoreAssignment, AuditLog, Offer, OfferActivation, Receipt, Submission, User, UserRole
 
 CATEGORIES = {
     "grocery",
@@ -286,3 +286,232 @@ def list_offer_activations(db: Session, user: User, *, page: int, page_size: int
         "page_size": page_size,
         "total": total,
     }
+
+
+class OfferCrudValidationError(ValidationError):
+    status_code = 422
+    code = "validation_error"
+
+
+class OfferCrudUpdateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    merchant_name: str | None = Field(default=None, min_length=2, max_length=80)
+    merchant_address: str | None = Field(default=None, max_length=140)
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, min_length=1, max_length=2000)
+    category: str | None = Field(default=None, min_length=2, max_length=40)
+    cashback_cents: int | None = Field(default=None, gt=0, le=5000)
+    budget_cents: int | None = Field(default=None, gt=0)
+    min_purchase_cents: int | None = Field(default=None, ge=0, le=10_000_000)
+    per_user_limit: int | None = Field(default=None, ge=1, le=100)
+    ends_at: datetime | None = None
+    active: bool | None = None
+    version: int = Field(ge=1)
+
+    @field_validator("merchant_name", "merchant_address", "title", "description", "category")
+    @classmethod
+    def _strip_fields(cls, v: str | None) -> str | None:
+        return v.strip() if isinstance(v, str) else v
+
+
+def _user_roles(db: Session, user: User) -> set[str]:
+    return set(db.scalars(select(UserRole.role).where(UserRole.user_id == user.id)).all())
+
+
+def _assigned_store_ids(db: Session, user: User) -> list[uuid.UUID] | None:
+    if "super_admin" in _user_roles(db, user):
+        return None
+    return list(db.scalars(select(AdminStoreAssignment.store_id).where(AdminStoreAssignment.admin_id == user.id)).all())
+
+
+def _offer_visible_to(db: Session, user: User, offer: Offer) -> bool:
+    roles = _user_roles(db, user)
+    if "super_admin" in roles:
+        return True
+    if "retailer" in roles:
+        return offer.owner_id == user.id
+    allowed = _assigned_store_ids(db, user)
+    if allowed is None:
+        return True
+    if not allowed:
+        return False
+    if offer.store_id in allowed:
+        return True
+    if offer.owner_id is not None:
+        owner = db.get(User, offer.owner_id)
+        return owner is not None and owner.store_id in allowed
+    return False
+
+
+def _crud_status(offer: Offer, now: datetime | None = None) -> str:
+    now = now or datetime.now(UTC)
+    if offer.ends_at <= now:
+        return "ended"
+    if not offer.active:
+        return "paused"
+    return "active"
+
+
+def crud_offer_out(offer: Offer) -> dict:
+    data = RetailerOfferOut.model_validate(offer).model_dump(mode="json")
+    data["status"] = _crud_status(offer)
+    data["version"] = int(offer.version or 1)
+    return data
+
+
+def list_offers_crud(
+    db: Session,
+    user: User,
+    *,
+    page: int,
+    limit: int,
+    search: str | None,
+    status: str | None,
+) -> dict:
+    roles = _user_roles(db, user)
+    stmt = select(Offer).where(Offer.deleted_at.is_(None))
+    if "retailer" in roles:
+        stmt = stmt.where(Offer.owner_id == user.id)
+    elif "super_admin" not in roles:
+        allowed = _assigned_store_ids(db, user) or []
+        if not allowed:
+            return {"items": [], "page": page, "page_size": limit, "total": 0}
+        owner_ids = select(User.id).where(User.store_id.in_(allowed))
+        stmt = stmt.where(or_(Offer.store_id.in_(allowed), Offer.owner_id.in_(owner_ids)))
+    if search:
+        like = f"%{search.strip()}%"
+        stmt = stmt.where(or_(Offer.title.ilike(like), Offer.merchant_name.ilike(like)))
+    rows = list(db.scalars(stmt.order_by(Offer.created_at.desc())).all())
+    instruments = [crud_offer_out(o) for o in rows]
+    if status:
+        instruments = [item for item in instruments if item["status"] == status]
+    total = len(instruments)
+    start = (page - 1) * limit
+    return {"items": instruments[start : start + limit], "page": page, "page_size": limit, "total": total}
+
+
+def get_offer_crud(db: Session, user: User, offer_id: uuid.UUID) -> dict:
+    offer = db.get(Offer, offer_id)
+    if offer is None or offer.deleted_at is not None:
+        raise NotFound("Offer not found.")
+    if not _offer_visible_to(db, user, offer):
+        raise Forbidden("Offer is outside your store scope.")
+    return crud_offer_out(offer)
+
+
+def create_offer_crud(db: Session, user: User, body: OfferCreateIn) -> dict:
+    offer = create_offer(db, user, body)
+    roles = _user_roles(db, user)
+    if "retailer" not in roles:
+        offer.owner_id = None
+        allowed = _assigned_store_ids(db, user) or []
+        offer.store_id = allowed[0] if len(allowed) == 1 else None
+        db.flush()
+    db.add(
+        AuditLog(
+            actor_user_id=user.id,
+            store_id=offer.store_id,
+            actor_kind="admin",
+            action="offer.create",
+            entity_type="offer",
+            entity_id=str(offer.id),
+            detail={"version": int(offer.version or 1)},
+        )
+    )
+    return crud_offer_out(offer)
+
+
+def update_offer_crud(db: Session, user: User, offer_id: uuid.UUID, body: OfferCrudUpdateIn) -> dict:
+    offer = db.get(Offer, offer_id)
+    if offer is None or offer.deleted_at is not None:
+        raise NotFound("Offer not found.")
+    if not _offer_visible_to(db, user, offer):
+        raise Forbidden("Offer is outside your store scope.")
+    if int(offer.version or 1) != body.version:
+        raise OfferVersionConflict(crud_offer_out(offer))
+    data = body.model_dump(exclude_unset=True)
+    data.pop("version", None)
+    has_claims = bool(
+        db.scalar(select(Receipt.id).where(Receipt.offer_id == offer.id).limit(1))
+        or db.scalar(select(Submission.id).where(Submission.offer_id == offer.id).limit(1))
+    )
+    frozen = {"cashback_cents", "min_purchase_cents", "per_user_limit", "merchant_name", "category"}
+    if has_claims:
+        for field in frozen:
+            if field in data and data[field] is not None and data[field] != getattr(offer, field):
+                raise OfferCrudValidationError(f"{field} cannot change once claims exist.")
+    if "budget_cents" in data and data["budget_cents"] is not None:
+        if data["budget_cents"] < offer.reserved_cents + offer.spent_cents:
+            raise OfferCrudValidationError("Budget cannot be lower than reserved + spent.")
+        offer.budget_cents = data["budget_cents"]
+    if "cashback_cents" in data and data["cashback_cents"] is not None:
+        offer.cashback_cents = data["cashback_cents"]
+    if offer.budget_cents < offer.cashback_cents:
+        raise OfferCrudValidationError("Budget must cover the cashback amount.")
+    if "ends_at" in data and data["ends_at"] is not None:
+        ends_at = data["ends_at"]
+        if ends_at.tzinfo is None:
+            ends_at = ends_at.replace(tzinfo=UTC)
+        if ends_at <= offer.starts_at:
+            raise OfferCrudValidationError("ends_at must be after starts_at.")
+        offer.ends_at = ends_at
+    for field in (
+        "merchant_name",
+        "merchant_address",
+        "title",
+        "description",
+        "category",
+        "min_purchase_cents",
+        "per_user_limit",
+        "active",
+    ):
+        if field in data:
+            value = data[field]
+            if field == "merchant_address" and value == "":
+                value = None
+            if value is not None or field == "merchant_address":
+                setattr(offer, field, value)
+    offer.version = int(offer.version or 1) + 1
+    db.flush()
+    db.add(
+        AuditLog(
+            actor_user_id=user.id,
+            store_id=offer.store_id,
+            actor_kind="admin",
+            action="offer.update",
+            entity_type="offer",
+            entity_id=str(offer.id),
+            detail={"version": offer.version, "fields": sorted(data.keys())},
+        )
+    )
+    return crud_offer_out(offer)
+
+
+def delete_offer_crud(db: Session, user: User, offer_id: uuid.UUID) -> None:
+    offer = db.get(Offer, offer_id)
+    if offer is None or offer.deleted_at is not None:
+        raise NotFound("Offer not found.")
+    if not _offer_visible_to(db, user, offer):
+        raise Forbidden("Offer is outside your store scope.")
+    has_claim = db.scalar(select(Receipt.id).where(Receipt.offer_id == offer.id).limit(1)) or db.scalar(
+        select(Submission.id).where(Submission.offer_id == offer.id).limit(1)
+    )
+    if has_claim is not None:
+        raise OfferHasClaims()
+    now = datetime.now(UTC)
+    offer.deleted_at = now
+    offer.active = False
+    offer.version = int(offer.version or 1) + 1
+    db.flush()
+    db.add(
+        AuditLog(
+            actor_user_id=user.id,
+            store_id=offer.store_id,
+            actor_kind="admin",
+            action="offer.delete",
+            entity_type="offer",
+            entity_id=str(offer.id),
+            detail={"version": offer.version, "deleted_at": now.isoformat()},
+        )
+    )

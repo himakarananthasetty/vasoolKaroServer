@@ -36,8 +36,10 @@ def _signup_platform(request: Request) -> str:
     if header in terms_service.PLATFORMS:
         return header
     agent = (request.headers.get("user-agent") or "").lower()
-    if any(token in agent for token in ("expo", "okhttp", "react-native", "mobile")):
-        return "mobile"
+    if "android" in agent:
+        return "android"
+    if any(token in agent for token in ("iphone", "ipad", "ios", "darwin")):
+        return "ios"
     return "web"
 
 

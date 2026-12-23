@@ -25,8 +25,6 @@ CSRF_HEADER = "x-csrf-token"
 
 
 _TERMS_EXEMPT_EXACT = {
-    "/api/v1/terms/current",
-    "/api/v1/terms/status",
     "/api/v1/auth/login",
     "/api/v1/auth/logout",
     "/api/v1/auth/signup",
@@ -35,7 +33,6 @@ _TERMS_EXEMPT_EXACT = {
     "/api/v1/auth/password/recovery",
     "/api/v1/auth/password/reset",
     "/api/v1/auth/password/recovery/confirm",
-    "/api/v1/me",
 }
 
 
@@ -45,8 +42,7 @@ def _terms_path_exempt(request: Request | None) -> bool:
     path = request.url.path.rstrip("/") or "/"
     if path in _TERMS_EXEMPT_EXACT:
         return True
-    parts = path.strip("/").split("/")
-    return len(parts) == 5 and parts[:3] == ["api", "v1", "terms"] and parts[4] == "accept"
+    return path == "/api/v1/terms" or path.startswith("/api/v1/terms/")
 
 
 def _enforce_terms(db: Session, user: User, request: Request | None) -> None:

@@ -72,6 +72,7 @@ class Settings(BaseSettings):
     # Receipt evidence images (stored on disk via storage abstraction)
     receipt_image_max_bytes: int = 10 * 1024 * 1024
     receipt_image_dir: str = "data/receipt_images"
+    submission_image_max_bytes: int = 8 * 1024 * 1024
 
     # Retention windows for operational/audit data (days; rate-limit events use
     # rate_limit_retention_seconds above).

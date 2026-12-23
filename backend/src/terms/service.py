@@ -12,27 +12,37 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.core.errors import Conflict, NotFound, TermsValidationError, ValidationError
+from src.core.errors import (
+    Conflict,
+    NotFound,
+    TermsImmutable,
+    TermsNotFound,
+    TermsVersionChanged,
+    ValidationError,
+)
 from src.db.models import AuditLog, Terms, TermsAcceptance, User, UserRole
 
-DOC_TYPES = {"terms_of_service", "privacy_policy"}
-AUDIENCES = {"admin", "user", "retailer"}
-LANGUAGES = {"en", "hi"}
-PLATFORMS = {"web", "mobile"}
+DOC_TYPES = {"terms", "privacy"}
+AUDIENCES = {"customer", "retailer", "all"}
+PLATFORMS = {"ios", "android", "web"}
 
 _ACTIVE_HTML = re.compile(r"<\s*(script|style|iframe|object|embed|form)\b|javascript\s*:|on[a-z]+\s*=", re.IGNORECASE)
+
+
+def _strip(v: str | None) -> str | None:
+    return v.strip() if isinstance(v, str) else v
 
 
 class TermsDraftIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    doc_type: str = Field(min_length=1, max_length=30)
-    audience: str = Field(min_length=1, max_length=20)
-    language_code: str = Field(min_length=2, max_length=10)
-    title: str = Field(min_length=3, max_length=200)
-    summary: str = Field(min_length=10, max_length=1000)
-    content: str = Field(min_length=20, max_length=100_000)
-    change_note: str = Field(min_length=3, max_length=500)
+    doc_type: str
+    audience: str
+    language_code: str = Field(min_length=2, max_length=20)
+    title: str = Field(min_length=1, max_length=200)
+    summary: str | None = Field(default=None, max_length=1000)
+    content: str = Field(min_length=1, max_length=200_000)
+    change_note: str | None = Field(default=None, max_length=1000)
     requires_accept: bool = True
 
     @field_validator("doc_type")
@@ -40,7 +50,7 @@ class TermsDraftIn(BaseModel):
     def _doc_type(cls, v: str) -> str:
         v = v.strip()
         if v not in DOC_TYPES:
-            raise ValueError(f"doc_type must be one of: {sorted(DOC_TYPES)}")
+            raise ValueError("doc_type must be 'terms' or 'privacy'")
         return v
 
     @field_validator("audience")
@@ -48,23 +58,99 @@ class TermsDraftIn(BaseModel):
     def _audience(cls, v: str) -> str:
         v = v.strip()
         if v not in AUDIENCES:
-            raise ValueError(f"audience must be one of: {sorted(AUDIENCES)}")
+            raise ValueError("audience must be customer, retailer or all")
         return v
 
     @field_validator("language_code")
     @classmethod
     def _language(cls, v: str) -> str:
         v = v.strip()
-        if v not in LANGUAGES:
-            raise ValueError(f"language_code must be one of: {sorted(LANGUAGES)}")
+        if not (2 <= len(v) <= 20):
+            raise ValueError("language_code must be 2-20 characters")
         return v
 
     @field_validator("title", "summary", "content", "change_note")
     @classmethod
-    def _safe_text(cls, v: str) -> str:
+    def _safe_text(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
         v = v.strip()
         if _ACTIVE_HTML.search(v):
             raise ValueError("content contains disallowed active HTML")
+        return v
+
+
+class TermsPatchIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    doc_type: str | None = None
+    audience: str | None = None
+    language_code: str | None = Field(default=None, min_length=2, max_length=20)
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    summary: str | None = Field(default=None, max_length=1000)
+    content: str | None = Field(default=None, min_length=1, max_length=200_000)
+    change_note: str | None = Field(default=None, max_length=1000)
+    requires_accept: bool | None = None
+
+    @field_validator("doc_type")
+    @classmethod
+    def _doc_type(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        v = v.strip()
+        if v not in DOC_TYPES:
+            raise ValueError("doc_type must be 'terms' or 'privacy'")
+        return v
+
+    @field_validator("audience")
+    @classmethod
+    def _audience(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        v = v.strip()
+        if v not in AUDIENCES:
+            raise ValueError("audience must be customer, retailer or all")
+        return v
+
+    @field_validator("language_code")
+    @classmethod
+    def _language(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        v = v.strip()
+        if not (2 <= len(v) <= 20):
+            raise ValueError("language_code must be 2-20 characters")
+        return v
+
+    @field_validator("title", "summary", "content", "change_note")
+    @classmethod
+    def _safe_text(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.strip()
+        if _ACTIVE_HTML.search(v):
+            raise ValueError("content contains disallowed active HTML")
+        return v
+
+
+class TermsPublishIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    effective_at: datetime | None = None
+
+
+class TermsAcceptIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    platform: str | None = Field(default=None, max_length=20)
+    user_agent: str | None = Field(default=None, max_length=300)
+
+    @field_validator("platform")
+    @classmethod
+    def _platform(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        v = v.strip().lower()
+        if v not in PLATFORMS:
+            raise ValueError("platform must be ios, android or web")
         return v
 
 
@@ -72,13 +158,17 @@ def _roles(db: Session, user: User) -> set[str]:
     return set(db.scalars(select(UserRole.role).where(UserRole.user_id == user.id)).all())
 
 
-def audience_for_user(db: Session, user: User) -> str:
+def _audiences_for_user(db: Session, user: User) -> list[str]:
     roles = _roles(db, user)
     if roles & {"admin", "super_admin", "reviewer"}:
-        return "admin"
+        return ["all"]
     if user.account_type == "retailer" or "retailer" in roles:
-        return "retailer"
-    return "user"
+        return ["retailer", "all"]
+    return ["customer", "all"]
+
+
+def audience_for_user(db: Session, user: User) -> str:
+    return _audiences_for_user(db, user)[0]
 
 
 def terms_out(row: Terms) -> dict[str, Any]:
@@ -95,46 +185,46 @@ def terms_out(row: Terms) -> dict[str, Any]:
         "status": row.status,
         "requires_accept": bool(row.requires_accept),
         "effective_at": row.effective_at,
-        "published_at": row.published_at,
         "created_by": str(row.created_by) if row.created_by else None,
         "created_at": row.created_at,
         "updated_by": str(row.updated_by) if row.updated_by else None,
         "updated_at": row.updated_at,
         "published_by": str(row.published_by) if row.published_by else None,
+        "published_at": row.published_at,
     }
 
 
-def current_version(
-    db: Session,
-    *,
-    doc_type: str,
-    language_code: str,
-    audience: str | None = None,
-    now: datetime | None = None,
-) -> Terms | None:
-    now = now or datetime.now(UTC)
-    stmt = select(Terms).where(
-        Terms.doc_type == doc_type,
-        Terms.language_code == language_code,
-        Terms.status == "published",
-        Terms.effective_at.is_not(None),
-        Terms.effective_at <= now,
-    )
-    if audience is not None:
-        stmt = stmt.where(Terms.audience == audience)
-    rows = list(db.scalars(stmt.order_by(Terms.effective_at.desc(), Terms.version_no.desc())).all())
-    if not rows:
-        return None
-    # Prefer the user audience when the caller omitted audience (mobile public call).
-    if audience is None:
-        rows.sort(key=lambda r: (r.audience != "user", -(r.effective_at.timestamp() if r.effective_at else 0), -r.version_no))
-    return rows[0]
+def current_version_public(db: Session, *, doc_type: str, language_code: str) -> Terms:
+    now = datetime.now(UTC)
+
+    def _find(lang: str) -> Terms | None:
+        return db.scalar(
+            select(Terms)
+            .where(
+                Terms.doc_type == doc_type,
+                Terms.audience == "customer",
+                Terms.language_code == lang,
+                Terms.status == "published",
+                Terms.effective_at.is_not(None),
+                Terms.effective_at <= now,
+            )
+            .order_by(Terms.effective_at.desc(), Terms.version_no.desc())
+            .limit(1)
+        )
+
+    row = _find(language_code)
+    if row is None and language_code != "en":
+        row = _find("en")
+    if row is None:
+        raise TermsNotFound()
+    return row
 
 
-def _current_rows_for_audience(db: Session, audience: str, now: datetime | None = None) -> list[Terms]:
+def _current_rows_for_user(db: Session, user: User, now: datetime | None = None) -> list[Terms]:
     now = now or datetime.now(UTC)
+    audiences = _audiences_for_user(db, user)
     stmt = select(Terms).where(
-        Terms.audience == audience,
+        Terms.audience.in_(audiences),
         Terms.status == "published",
         Terms.effective_at.is_not(None),
         Terms.effective_at <= now,
@@ -142,10 +232,9 @@ def _current_rows_for_audience(db: Session, audience: str, now: datetime | None 
     rows = list(db.scalars(stmt).all())
     rows.sort(
         key=lambda r: (
-            r.doc_type != "terms_of_service",
-            r.language_code != "en",
             -(r.effective_at.timestamp() if r.effective_at else 0),
             -r.version_no,
+            r.doc_type != "terms",
         )
     )
     return rows
@@ -156,12 +245,12 @@ def _accepted_ids(db: Session, user_id: uuid.UUID) -> set[uuid.UUID]:
 
 
 def required_current_for_user(db: Session, user: User) -> Terms | None:
-    audience = audience_for_user(db, user)
-    rows = _current_rows_for_audience(db, audience)
-    accepted = _accepted_ids(db, user.id)
-    for row in rows:
-        if row.requires_accept and row.id not in accepted:
-            return row
+    rows = _current_rows_for_user(db, user)
+    if not rows:
+        return None
+    newest = rows[0]
+    if newest.requires_accept and newest.id not in _accepted_ids(db, user.id):
+        return newest
     return None
 
 
@@ -171,27 +260,33 @@ def user_must_accept_terms(db: Session, user: User) -> bool:
         db.scalar(
             text(
                 """
-                SELECT EXISTS (
-                  SELECT 1
+                WITH who AS (
+                  SELECT
+                    COALESCE(bool_or(role IN ('admin', 'super_admin', 'reviewer')), false) AS is_admin,
+                    COALESCE(bool_or(role = 'retailer'), false) AS is_retailer
+                    FROM vasoolkaro_customer_user_roles
+                   WHERE user_id = :uid
+                ), newest AS (
+                  SELECT t.id, t.requires_accept
                     FROM vasoolkaro_customer_terms t
-                   WHERE t.audience = CASE
-                           WHEN EXISTS (
-                             SELECT 1 FROM vasoolkaro_customer_user_roles r
-                              WHERE r.user_id = :uid AND r.role IN ('admin', 'super_admin', 'reviewer')
-                           ) THEN 'admin'
-                           WHEN :account_type = 'retailer' OR EXISTS (
-                             SELECT 1 FROM vasoolkaro_customer_user_roles r
-                              WHERE r.user_id = :uid AND r.role = 'retailer'
-                           ) THEN 'retailer'
-                           ELSE 'user'
-                         END
-                     AND t.status = 'published'
+                    CROSS JOIN who
+                   WHERE t.status = 'published'
                      AND t.effective_at IS NOT NULL
                      AND t.effective_at <= now()
-                     AND t.requires_accept
+                     AND (
+                       t.audience = 'all'
+                       OR (t.audience = 'retailer' AND (who.is_retailer OR :account_type = 'retailer'))
+                       OR (t.audience = 'customer' AND NOT who.is_admin AND NOT (who.is_retailer OR :account_type = 'retailer'))
+                     )
+                   ORDER BY t.effective_at DESC, t.version_no DESC
+                   LIMIT 1
+                )
+                SELECT EXISTS (
+                  SELECT 1 FROM newest n
+                   WHERE n.requires_accept
                      AND NOT EXISTS (
                        SELECT 1 FROM vasoolkaro_customer_terms_acceptances a
-                        WHERE a.terms_id = t.id AND a.user_id = :uid
+                        WHERE a.terms_id = n.id AND a.user_id = :uid
                      )
                 )
                 """
@@ -202,22 +297,17 @@ def user_must_accept_terms(db: Session, user: User) -> bool:
 
 
 def status_for_user(db: Session, user: User) -> dict[str, Any]:
-    audience = audience_for_user(db, user)
-    rows = _current_rows_for_audience(db, audience)
+    rows = _current_rows_for_user(db, user)
+    if not rows:
+        return {"must_accept": False, "terms": None}
+    newest = rows[0]
     accepted = _accepted_ids(db, user.id)
-    required = next((r for r in rows if r.requires_accept and r.id not in accepted), None)
-    if required is not None:
-        return {"must_accept": True, "terms": terms_out(required)}
-    canonical = rows[0] if rows else None
-    return {"must_accept": False, "terms": terms_out(canonical) if canonical else None}
+    must_accept = bool(newest.requires_accept and newest.id not in accepted)
+    return {"must_accept": must_accept, "terms": terms_out(newest)}
 
 
 def list_terms(db: Session) -> list[Terms]:
-    return list(
-        db.scalars(
-            select(Terms).order_by(Terms.created_at.desc(), Terms.version_no.desc())
-        ).all()
-    )
+    return list(db.scalars(select(Terms).order_by(Terms.created_at.desc(), Terms.version_no.desc())).all())
 
 
 def create_draft(db: Session, actor: User, body: TermsDraftIn) -> Terms:
@@ -244,7 +334,7 @@ def create_draft(db: Session, actor: User, body: TermsDraftIn) -> Terms:
         status="draft",
         requires_accept=body.requires_accept,
         created_by=actor.id,
-        updated_by=None,
+        updated_by=actor.id,
         updated_at=datetime.now(UTC),
     )
     db.add(row)
@@ -252,7 +342,7 @@ def create_draft(db: Session, actor: User, body: TermsDraftIn) -> Terms:
         db.flush()
     except IntegrityError as exc:
         db.rollback()
-        raise Conflict("Terms version conflict; retry the draft creation.") from exc
+        raise Conflict("Terms version conflict; retry draft creation.") from exc
     db.add(
         AuditLog(
             actor_user_id=actor.id,
@@ -271,20 +361,28 @@ def create_draft(db: Session, actor: User, body: TermsDraftIn) -> Terms:
     return row
 
 
-def update_draft(db: Session, actor: User, terms_id: uuid.UUID, body: TermsDraftIn) -> Terms:
+def update_draft(db: Session, actor: User, terms_id: uuid.UUID, body: TermsPatchIn) -> Terms:
     row = db.get(Terms, terms_id)
     if row is None:
         raise NotFound("Terms version not found.")
     if row.status != "draft":
-        raise Conflict("Published or archived terms versions are immutable.")
-    row.doc_type = body.doc_type
-    row.audience = body.audience
-    row.language_code = body.language_code
-    row.title = body.title
-    row.summary = body.summary
-    row.content = body.content
-    row.change_note = body.change_note
-    row.requires_accept = body.requires_accept
+        raise TermsImmutable()
+    data = body.model_dump(exclude_unset=True)
+    for field in (
+        "doc_type",
+        "audience",
+        "language_code",
+        "title",
+        "summary",
+        "content",
+        "change_note",
+        "requires_accept",
+    ):
+        if field in data:
+            value = data[field]
+            if field in {"doc_type", "audience", "language_code", "title", "content", "requires_accept"} and value is None:
+                continue
+            setattr(row, field, value)
     row.updated_by = actor.id
     row.updated_at = datetime.now(UTC)
     db.flush()
@@ -301,30 +399,19 @@ def update_draft(db: Session, actor: User, terms_id: uuid.UUID, body: TermsDraft
     return row
 
 
-def publish(db: Session, actor: User, terms_id: uuid.UUID) -> Terms:
+def publish(db: Session, actor: User, terms_id: uuid.UUID, effective_at: datetime | None = None) -> Terms:
     row = db.get(Terms, terms_id)
     if row is None:
         raise NotFound("Terms version not found.")
     if row.status != "draft":
-        raise Conflict("Only draft terms versions can be published.")
+        raise TermsImmutable()
     now = datetime.now(UTC)
-    others = db.scalars(
-        select(Terms).where(
-            Terms.doc_type == row.doc_type,
-            Terms.audience == row.audience,
-            Terms.language_code == row.language_code,
-            Terms.status == "published",
-            Terms.id != row.id,
-        )
-    ).all()
-    for other in others:
-        other.status = "archived"
-        other.updated_by = actor.id
-        other.updated_at = now
+    if effective_at is not None and effective_at.tzinfo is None:
+        effective_at = effective_at.replace(tzinfo=UTC)
     row.status = "published"
     row.published_by = actor.id
     row.published_at = now
-    row.effective_at = row.effective_at or now
+    row.effective_at = effective_at or row.effective_at or now
     row.updated_by = actor.id
     row.updated_at = now
     db.flush()
@@ -352,33 +439,27 @@ def accept_terms(
     user: User,
     terms_id: uuid.UUID,
     *,
-    platform: str,
+    platform: str | None,
     ip_address: str | None,
     user_agent: str | None,
 ) -> TermsAcceptance:
-    if platform not in PLATFORMS:
-        raise ValidationError("platform must be 'web' or 'mobile'.")
+    if platform is not None and platform not in PLATFORMS:
+        raise ValidationError("platform must be ios, android or web.")
     row = db.get(Terms, terms_id)
-    if row is None:
+    if row is None or row.status != "published":
         raise NotFound("Terms version not found.")
-    current = current_version(
-        db, doc_type=row.doc_type, language_code=row.language_code, audience=row.audience
-    )
-    if current is None or current.id != row.id or row.status != "published":
-        raise Conflict("This terms version is not current.")
     existing = db.scalar(
         select(TermsAcceptance).where(TermsAcceptance.terms_id == row.id, TermsAcceptance.user_id == user.id)
     )
     if existing is not None:
         return existing
     acceptance = TermsAcceptance(
-        id=uuid.uuid4(),
         terms_id=row.id,
         user_id=user.id,
         accepted_at=datetime.now(UTC),
         platform=platform,
         ip_address=ip_address,
-        user_agent=user_agent,
+        user_agent=(user_agent or None),
     )
     db.add(acceptance)
     try:
@@ -394,7 +475,7 @@ def accept_terms(
     db.add(
         AuditLog(
             actor_user_id=user.id,
-            actor_kind="admin" if audience_for_user(db, user) == "admin" else "user",
+            actor_kind="admin" if _roles(db, user) & {"admin", "super_admin", "reviewer"} else "user",
             action="terms.accept",
             entity_type="terms",
             entity_id=str(row.id),
@@ -409,17 +490,17 @@ def validate_signup_terms(
     user: User,
     terms_id: uuid.UUID | None,
     *,
-    platform: str,
+    platform: str | None,
     ip_address: str | None,
     user_agent: str | None,
 ) -> None:
     required = required_current_for_user(db, user)
     if required is None:
         return
-    if terms_id is None:
-        raise TermsValidationError("terms_id is required for the current terms version.")
-    if terms_id != required.id:
-        raise Conflict("Terms version changed; fetch the current terms and retry signup.")
+    if terms_id is None or terms_id != required.id:
+        raise TermsVersionChanged()
+    if platform is not None and platform not in PLATFORMS:
+        platform = "web"
     existing = db.scalar(
         select(TermsAcceptance).where(TermsAcceptance.terms_id == required.id, TermsAcceptance.user_id == user.id)
     )
@@ -427,11 +508,10 @@ def validate_signup_terms(
         return
     db.add(
         TermsAcceptance(
-            id=uuid.uuid4(),
             terms_id=required.id,
             user_id=user.id,
             accepted_at=datetime.now(UTC),
-            platform=platform if platform in PLATFORMS else "mobile",
+            platform=platform,
             ip_address=ip_address,
             user_agent=user_agent,
         )

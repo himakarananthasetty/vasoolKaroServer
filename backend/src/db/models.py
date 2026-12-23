@@ -259,6 +259,15 @@ class Submission(Base, TimestampMixin, UpdatedAtMixin):
         Uuid, ForeignKey("vasoolkaro_customer_tenant.id", ondelete="SET NULL")
     )
     amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    merchant_name: Mapped[str | None] = mapped_column(Text)
+    purchase_date: Mapped[date | None] = mapped_column(Date)
+    total_cents: Mapped[int | None] = mapped_column(BigInteger)
+    receipt_number: Mapped[str | None] = mapped_column(String(40))
+    card_last4: Mapped[str | None] = mapped_column(String(4))
+    rejection_reason: Mapped[str | None] = mapped_column(Text)
+    fingerprint: Mapped[str | None] = mapped_column(Text)
+    cashback_cents: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
+    version: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"), default=1)
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="pending")
     reason: Mapped[str | None] = mapped_column(Text)
     metadata_json: Mapped[dict] = mapped_column("metadata", JSONB, nullable=False, server_default=text("'{}'::jsonb"))
@@ -484,6 +493,10 @@ class SupportRequest(Base, TimestampMixin, UpdatedAtMixin):
     store_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("vasoolkaro_customer_tenant.id", ondelete="SET NULL")
     )
+    subject: Mapped[str] = mapped_column(Text, nullable=False)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="SET NULL")
+    )
 
     __table_args__ = (
         Index("idx_support_user", "user_id", "created_at"),
@@ -493,13 +506,13 @@ class SupportRequest(Base, TimestampMixin, UpdatedAtMixin):
     )
 
 
-class SupportMessage(Base, TimestampMixin):
+class SupportMessage(Base):
     """Append-only plain-text messages on a support ticket."""
 
     __tablename__ = "vasoolkaro_customer_support_messages"
 
-    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
-    ticket_id: Mapped[uuid.UUID] = mapped_column(
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    support_request_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("vasoolkaro_customer_support_requests.id", ondelete="CASCADE"), nullable=False
     )
     sender_id: Mapped[uuid.UUID] = mapped_column(
@@ -507,8 +520,9 @@ class SupportMessage(Base, TimestampMixin):
     )
     sender_role: Mapped[str] = mapped_column(String(20), nullable=False)
     body: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
-    __table_args__ = (Index("idx_support_messages_ticket_created", "ticket_id", "created_at", "id"),)
+    __table_args__ = (Index("idx_support_messages_ticket", "support_request_id", "id"),)
 
 
 class Todo(Base, TimestampMixin):
@@ -763,9 +777,9 @@ class Terms(Base, TimestampMixin):
     language_code: Mapped[str] = mapped_column(String(10), nullable=False)
     version_no: Mapped[int] = mapped_column(Integer, nullable=False)
     title: Mapped[str] = mapped_column(Text, nullable=False)
-    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    summary: Mapped[str | None] = mapped_column(Text)
     content: Mapped[str] = mapped_column(Text, nullable=False)
-    change_note: Mapped[str] = mapped_column(Text, nullable=False)
+    change_note: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="draft", default="draft")
     requires_accept: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"), default=True)
     effective_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -794,7 +808,7 @@ class TermsAcceptance(Base):
 
     __tablename__ = "vasoolkaro_customer_terms_acceptances"
 
-    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid7)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     terms_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("vasoolkaro_customer_terms.id", ondelete="CASCADE"), nullable=False
     )
@@ -802,7 +816,7 @@ class TermsAcceptance(Base):
         Uuid, ForeignKey("vasoolkaro_customer_app_user.id", ondelete="CASCADE"), nullable=False
     )
     accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    platform: Mapped[str] = mapped_column(String(10), nullable=False)
+    platform: Mapped[str | None] = mapped_column(String(20))
     ip_address: Mapped[str | None] = mapped_column(INET)
     user_agent: Mapped[str | None] = mapped_column(Text)
 

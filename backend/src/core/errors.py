@@ -236,3 +236,33 @@ class TermsNotAccepted(Forbidden):
 class TermsValidationError(ValidationError):
     status_code = 422
     code = "validation_error"
+
+
+class OfferHasClaims(Conflict):
+    code = "offer_has_claims"
+    message = "Offer has claims/receipts and cannot be deleted."
+
+
+class SubmissionNotCancellable(Conflict):
+    code = "not_cancellable"
+    message = "Only pending submissions can be cancelled."
+
+
+class TermsNotFound(NotFound):
+    code = "terms_not_found"
+    message = "Terms document not found."
+
+
+class TermsVersionChanged(Conflict):
+    code = "terms_version_changed"
+    message = "Terms version changed; reload the current terms."
+
+
+class TermsImmutable(Conflict):
+    code = "terms_immutable"
+    message = "Published or archived terms versions are immutable."
+
+
+class TermsForbidden(Forbidden):
+    code = "forbidden"
+    message = "Not allowed."

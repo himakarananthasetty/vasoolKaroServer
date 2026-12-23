@@ -44,6 +44,6 @@ def create_request(
         limit=5,
         window_seconds=3600,
     )
-    row = service.create_request(db, user, body.topic, body.message)
+    row = service.create_request(db, user, body.topic, body.message, body.subject)
     db.commit()
     return service.SupportOut.model_validate(row)

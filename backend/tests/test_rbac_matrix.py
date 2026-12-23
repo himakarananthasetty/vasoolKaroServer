@@ -59,6 +59,9 @@ EXPECTED_ACCESS: dict[tuple[str, str], str] = {
     ("GET", "/offers"): USER,
     ("GET", "/offers/activations"): USER,
     ("GET", "/offers/{offer_id}"): USER,
+    ("POST", "/offers"): RETAILER,
+    ("PATCH", "/offers/{offer_id}"): RETAILER,
+    ("DELETE", "/offers/{offer_id}"): RETAILER,
     ("POST", "/offers/{offer_id}/activate"): USER,
     ("GET", "/saved-offers"): USER,
     ("POST", "/saved-offers"): USER,
@@ -89,7 +92,10 @@ EXPECTED_ACCESS: dict[tuple[str, str], str] = {
     # Service/application submissions and tickets (also see admin review routes)
     ("POST", "/submissions"): APP,
     ("GET", "/submissions/{submission_id}"): USER,
+    ("GET", "/submissions/{submission_id}/image"): USER,
     ("POST", "/submissions/{submission_id}/cancel"): USER,
+    ("POST", "/submissions/{submission_id}/approve"): ADMIN,
+    ("POST", "/submissions/{submission_id}/reject"): ADMIN,
     ("GET", "/admin/submissions"): ADMIN,
     ("POST", "/admin/submissions/{submission_id}/start-review"): ADMIN,
     ("POST", "/admin/submissions/{submission_id}/approve"): ADMIN,
@@ -258,7 +264,7 @@ def test_every_openapi_route_is_classified_and_matrix_matches(client):
     expected = set(EXPECTED_ACCESS)
     assert actual - expected == set(), f"Unclassified routes: {sorted(actual - expected)}"
     assert expected - actual == set(), f"Stale matrix entries: {sorted(expected - actual)}"
-    assert len(actual) == 158
+    assert len(actual) == 164
 
 
 def test_role_access_matrix_for_all_endpoints(client):
