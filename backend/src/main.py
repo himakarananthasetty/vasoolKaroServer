@@ -99,7 +99,13 @@ def create_app() -> FastAPI:
                 metrics.inc("payout_failures_total", {"code": exc.code})
         except Exception:  # noqa: BLE001
             pass
-        return JSONResponse(status_code=exc.status_code, content=exc.to_payload())
+        response = JSONResponse(status_code=exc.status_code, content=exc.to_payload())
+        # Standard backoff signal so clients honor server pacing instead of
+        # blind exponential retry (retry-storm prevention).
+        retry_after = (getattr(exc, "extra", None) or {}).get("retry_after_seconds")
+        if isinstance(retry_after, int) and retry_after > 0:
+            response.headers["Retry-After"] = str(retry_after)
+        return response
 
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(request: Request, exc: StarletteHTTPException):
@@ -181,8 +187,18 @@ def create_app() -> FastAPI:
     @app.get("/readyz", include_in_schema=False)
     @app.get("/health/ready", include_in_schema=False)
     def readyz():
-        with SessionLocal() as db:
-            db.execute(text("SELECT 1"))
+        # A database outage is an expected failure mode: report 503 (not a
+        # 500 "unhandled error") so load balancers drain this instance.
+        try:
+            with SessionLocal() as db:
+                db.execute(text("SELECT 1"))
+        except Exception:  # noqa: BLE001
+            from fastapi.responses import JSONResponse  # noqa: PLC0415
+
+            return JSONResponse(
+                status_code=503,
+                content={"success": False, "ok": False, "error": {"code": "not_ready", "message": "Database unavailable."}},
+            )
         return {"ok": True}
 
     return app

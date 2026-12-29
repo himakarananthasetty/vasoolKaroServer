@@ -82,6 +82,10 @@ class Settings(BaseSettings):
     session_retention_days: int = 30
     password_reset_token_retention_days: int = 7
 
+    # Outbound SMTP socket timeout (seconds) for recovery emails; bounds worker
+    # occupancy when the mail server is unreachable.
+    smtp_send_timeout_seconds: int = 10
+
 
 @lru_cache
 def get_settings() -> Settings:

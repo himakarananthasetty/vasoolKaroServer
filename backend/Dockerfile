@@ -93,6 +93,9 @@ RUN groupadd -r appuser && useradd -r -m -g appuser appuser
 RUN chown -R appuser:appuser /app
 USER appuser
 
-# Production command with FastAPI CLI and configurable workers
+# Production command with FastAPI CLI and configurable workers.
+# --timeout-keep-alive bounds idle connections; SIGTERM triggers a graceful
+# shutdown (uvicorn drains in-flight requests before exiting) so rolling
+# deploys never cut off a payout or receipt submission mid-request.
 ENV WORKERS=1
-CMD ["sh", "-c", "fastapi run src/main.py --host 0.0.0.0 --port 8000 --workers $WORKERS"]
+CMD ["sh", "-c", "fastapi run src/main.py --host 0.0.0.0 --port 8000 --workers $WORKERS --timeout-keep-alive 15"]

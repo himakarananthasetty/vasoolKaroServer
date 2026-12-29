@@ -91,13 +91,17 @@ def test_refresh_rotates_and_revokes_old_token(client):
     new_tokens = first.json()
     assert new_tokens["refresh_token"] != signup["refresh_token"]
 
-    # old token is single-use: replaying must fail
+    # old token is single-use: replaying must fail...
     replay = client.post("/api/v1/auth/refresh", json={"refresh_token": signup["refresh_token"]})
     assert replay.status_code == 401
 
-    # the new token still works
+    # ...and reuse containment assumes theft: the replayed token's whole
+    # session family is revoked, so even the rotated token is now dead and
+    # the user must re-authenticate (steals are contained, not continued).
     second = client.post("/api/v1/auth/refresh", json={"refresh_token": new_tokens["refresh_token"]})
-    assert second.status_code == 200
+    assert second.status_code == 401
+    recovery = client.post("/api/v1/auth/login", json={"email": email, "password": "Str0ng!pass9"})
+    assert recovery.status_code == 200
 
 
 def test_logout_revokes_the_session(client):

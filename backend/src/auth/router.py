@@ -149,7 +149,17 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
         window_seconds=900,
         error_factory=lambda wait: RateLimited("Too many login attempts.", retry_after_seconds=wait),
     )
-    user, session, raw_refresh = service.login(db, body.email, body.password)
+    # Persist the rate-limit event before credentials are checked: a failed
+    # login rolls the request transaction back, which would otherwise erase
+    # the event and silently disable brute-force throttling.
+    db.commit()
+    try:
+        user, session, raw_refresh = service.login(db, body.email, body.password)
+    except Exception:
+        from src.core import metrics  # noqa: PLC0415
+
+        metrics.inc("login_failures_total")
+        raise
     db.commit()
     tokens = _tokens(db, user, session, raw_refresh)
     _set_session_cookies(response, tokens.access_token)
@@ -216,7 +226,25 @@ def password_recovery(body: PasswordRecoveryIn, request: Request, db: Session = 
     raw = service.request_password_reset(db, body.email)
     db.commit()
     # Email sending is a pluggable adapter; in dev the token is logged, not returned.
-    send_recovery_email(body.email, raw)
+    # SMTP runs inside the request today; a hung server must not hold the worker
+    # forever (bounded socket timeout) and an outage must answer 202 with the
+    # token already persisted, not a 500 (the user can still retry calmly).
+    import socket  # noqa: PLC0415
+
+    from src.core.config import get_settings  # noqa: PLC0415
+
+    old_timeout = socket.getdefaulttimeout()
+    try:
+        socket.setdefaulttimeout(get_settings().smtp_send_timeout_seconds)
+        send_recovery_email(body.email, raw)
+    except Exception:  # noqa: BLE001
+        import logging  # noqa: PLC0415
+
+        logging.getLogger("vasoolkaro.email").warning(
+            "recovery email send failed", extra={"error_type": type(Exception).__name__}
+        )
+    finally:
+        socket.setdefaulttimeout(old_timeout)
     return {"ok": True}
 
 

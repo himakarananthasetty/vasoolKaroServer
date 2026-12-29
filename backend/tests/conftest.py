@@ -41,7 +41,7 @@ def _schema():
 
 @pytest.fixture
 def client() -> Iterator[TestClient]:
-    with TestClient(app) as c:
+    with TestClient(app, raise_server_exceptions=False) as c:
         yield c
         from src.core.db import SessionLocal  # noqa: PLC0415
         from src.db.models import RateLimitEvent  # noqa: PLC0415

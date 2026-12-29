@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -89,6 +90,12 @@ def get_current_user(
         session = db.get(UserSession, uuid.UUID(sid))
         if session is None or session.user_id != user.id or session.revoked_at is not None:
             raise Unauthorized()
+        if session.expires_at < datetime.now(UTC):
+            # Retention sweeps run on a delay; an expired-but-unrevoked session
+            # row must still be treated as logged out (fail closed).
+            session.revoked_at = datetime.now(UTC)
+            db.commit()
+            raise Unauthorized()
     _enforce_terms(db, user, request)
     set_audit_actor(db, user.id)
     return user
@@ -119,6 +126,14 @@ def get_user_session(
     payload = verify_access_token(token)
     session = db.get(UserSession, uuid.UUID(payload.get("sid", "00000000-0000-0000-0000-000000000000")))
     if session is None or session.revoked_at is not None:
+        raise Unauthorized()
+    if session.expires_at < datetime.now(UTC):
+        # Retention sweeps run on a delay; an expired-but-unrevoked session row
+        # must still be treated as logged out (fail closed).
+        from src.auth import service as auth_service  # noqa: PLC0415 (avoids import cycle)
+
+        auth_service.revoke_expired_session(db, session)
+        db.commit()
         raise Unauthorized()
     session_user = db.get(User, session.user_id)
     if session_user is not None:

@@ -177,13 +177,36 @@ def login(db: Session, email: str, password: str) -> tuple[User, UserSession, st
 
 def rotate_refresh_token(db: Session, raw_token: str) -> tuple[User, UserSession, str]:
     token_hash = hash_token(raw_token)
-    session = db.scalar(select(UserSession).where(UserSession.token_hash == token_hash, UserSession.revoked_at.is_(None)))
-    if session is None or session.expires_at < datetime.now(UTC):
-        if session is not None:
-            session.revoked_at = datetime.now(UTC)
+    session = db.scalar(select(UserSession).where(UserSession.token_hash == token_hash))
+    now = datetime.now(UTC)
+    if session is None:
         raise Unauthorized(message="Invalid or expired refresh token.")
-    session.revoked_at = datetime.now(UTC)
-    session.last_used_at = datetime.now(UTC)
+    if session.expires_at < now:
+        if session.revoked_at is None:
+            session.revoked_at = now
+        raise Unauthorized(message="Invalid or expired refresh token.")
+    if session.revoked_at is not None:
+        # Replay of an already-rotated token means the token was stolen (or a
+        # client retries a lost response). Assume theft: revoke every session
+        # for this user so the attacker and the legitimate client both fall
+        # back to re-authentication. Audit the containment. The revocation
+        # must be committed on its own: the API layer rolls the request
+        # transaction back on the raised 401, which would undo it otherwise.
+        revoke_all_sessions(db, session.user_id)
+        db.add(
+            AuditLog(
+                actor_user_id=session.user_id,
+                actor_kind="system",
+                action="auth.refresh_reuse",
+                entity_type="session",
+                entity_id=str(session.id),
+                detail={"reason": "revoked refresh token replay; all sessions revoked"},
+            )
+        )
+        db.commit()
+        raise Unauthorized(message="Invalid or expired refresh token.")
+    session.revoked_at = now
+    session.last_used_at = now
     user = db.get(User, session.user_id)
     if user is None or user.deleted_at is not None:
         raise Unauthorized()
@@ -197,6 +220,13 @@ def revoke_session(db: Session, session_id: uuid.UUID) -> None:
         .where(UserSession.id == session_id, UserSession.revoked_at.is_(None))
         .values(revoked_at=datetime.now(UTC))
     )
+
+
+def revoke_expired_session(db: Session, session: UserSession) -> None:
+    """Mark an expired-but-not-yet-pruned session revoked (retention sweeps
+    run on a delay; revocation keeps the revocation semantics consistent)."""
+    if session.revoked_at is None:
+        session.revoked_at = datetime.now(UTC)
 
 
 def revoke_all_other_sessions(db: Session, user_id: uuid.UUID, keep_session_id: uuid.UUID) -> int:
