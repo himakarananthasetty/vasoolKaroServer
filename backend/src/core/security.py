@@ -8,7 +8,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 
 from src.core.config import get_settings
-from src.core.errors import InvalidCredentials
+from src.core.errors import InvalidCredentials, TokenExpired
 
 _settings = get_settings()
 _ph = PasswordHasher()
@@ -60,7 +60,7 @@ def create_access_token_with_session(user_id: str, account_type: str, session_id
     return jwt.encode(payload, _settings.jwt_secret, algorithm=_settings.jwt_algorithm, headers={"kid": "1"}), ttl
 
 
-def verify_access_token(token: str) -> dict:
+def verify_access_token(token: str, *, allow_expired: bool = False) -> dict:
     # kid-based dual-key verification for zero-downtime rotation.
     keys = [k for k in (_settings.jwt_secret, _settings.jwt_secret_previous) if k]
     last_err: Exception | None = None
@@ -72,12 +72,17 @@ def verify_access_token(token: str) -> dict:
                 algorithms=[_settings.jwt_algorithm],
                 issuer=_settings.jwt_issuer,
                 audience=_settings.jwt_audience,
+                options={"verify_exp": not allow_expired},
             )
             if payload.get("typ") != "access":
                 raise InvalidCredentials()
             return payload
         except InvalidCredentials:
             raise
+        except jwt.ExpiredSignatureError as exc:
+            # Signature was valid but the token is old: a distinguishable
+            # error lets clients detect expiry and re-authenticate.
+            raise TokenExpired() from exc
         except jwt.PyJWTError as exc:
             last_err = exc
     raise InvalidCredentials() from last_err

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy.orm import Session
 
 from src.auth import service
-from src.auth.dependencies import client_ip, csrf_protect, get_user_session, require_roles
+from src.auth.dependencies import client_ip, csrf_protect, get_session_for_logout, get_user_session, require_roles
 from src.auth.schemas import (
     LoginIn,
     PasswordChangeIn,
@@ -178,11 +178,12 @@ def refresh(body: RefreshIn, response: Response, db: Session = Depends(get_db)):
 @router.post("/logout", status_code=204, dependencies=[Depends(csrf_protect)])
 def logout(
     response: Response,
-    session: UserSession = Depends(get_user_session),
+    session: UserSession | None = Depends(get_session_for_logout),
     db: Session = Depends(get_db),
 ):
-    service.revoke_session(db, session.id)
-    db.commit()
+    if session is not None:
+        service.revoke_session(db, session.id)
+        db.commit()
     from src.auth.dependencies import ACCESS_COOKIE, CSRF_COOKIE, SESSION_COOKIE  # noqa: PLC0415
 
     for name in (SESSION_COOKIE, ACCESS_COOKIE, CSRF_COOKIE):

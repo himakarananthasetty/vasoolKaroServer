@@ -214,6 +214,66 @@ def test_logout_revokes_pending_token_use(client):
     assert r.status_code == 401
 
 
+# --- Setup-flow dead-end: expired token must be detectable and escapable ------
+
+
+def test_expired_token_401_is_distinguishable(client):
+    u = _signup(client)
+    sid = _session_id_for(u["user"]["id"])
+    _expire_session(sid)
+    r = client.get("/api/v1/me", headers=u["headers"])
+    assert r.status_code == 401
+    # The setup UI needs to tell "expired, go re-login" apart from a generic
+    # auth failure; the error envelope carries a dedicated code.
+    body = r.json()
+    assert body["error"]["code"] == "token_expired"
+
+
+def test_expired_token_can_still_log_out(client):
+    """A user whose token expired mid-setup must not be trapped: logout
+    succeeds (clearing the session and cookies) instead of 401-ing."""
+    u = _signup(client)
+    sid = _session_id_for(u["user"]["id"])
+    _expire_session(sid)
+    r = client.post("/api/v1/auth/logout", headers=u["headers"])
+    assert r.status_code == 204
+    # The dead session is revoked server-side too, not just cookie-cleared.
+    with SessionLocal() as db:
+        row = db.get(UserSession, sid)
+        assert row is not None
+        assert row.revoked_at is not None
+    # The user recovers through a normal login.
+    r3 = client.post("/api/v1/auth/login", json={"email": u["user"]["email"], "password": GOOD["password"]})
+    assert r3.status_code == 200
+    headers = {"Authorization": f"Bearer {r3.json()['access_token']}"}
+    assert client.get("/api/v1/me", headers=headers).status_code == 200
+
+
+def test_forged_token_cannot_log_out_via_expired_path(client):
+    """The logout escape hatch accepts expired-but-validly-signed tokens
+    only; a forged signature is still rejected outright."""
+    u = _signup(client)
+    forged = u["headers"]["Authorization"].split(" ", 1)[1][:-2] + "xx"
+    r = client.post("/api/v1/auth/logout", headers={"Authorization": f"Bearer {forged}"})
+    assert r.status_code in (401, 403)
+    # The real session is untouched.
+    assert client.get("/api/v1/me", headers=u["headers"]).status_code == 200
+
+
+def test_relogin_recovers_after_expired_token(client):
+    """The full recovery loop for the stuck-setup flow: expired token →
+    logout escape hatch → clean re-login → working session."""
+    u = _signup(client)
+    sid = _session_id_for(u["user"]["id"])
+    _expire_session(sid)
+    assert client.get("/api/v1/me", headers=u["headers"]).status_code == 401
+    assert client.post("/api/v1/auth/logout", headers=u["headers"]).status_code == 204
+    r = client.post("/api/v1/auth/login", json={"email": u["user"]["email"], "password": GOOD["password"]})
+    assert r.status_code == 200
+    headers = {"Authorization": f"Bearer {r.json()['access_token']}"}
+    assert client.get("/api/v1/me", headers=headers).status_code == 200
+
+
 # --- 10/11/12. Payout double submission and crash-recovery semantics ----------
 
 

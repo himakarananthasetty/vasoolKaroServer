@@ -40,6 +40,14 @@ class InvalidCredentials(Unauthorized):
     message = "Invalid email or password."
 
 
+class TokenExpired(Unauthorized):
+    """Distinguishable so clients can detect expiry and re-authenticate
+    instead of treating it as a generic failure."""
+
+    code = "token_expired"
+    message = "Session expired. Please sign in again."
+
+
 class InvalidRefreshToken(Unauthorized):
     code = "invalid_refresh_token"
     message = "Invalid or expired refresh token."

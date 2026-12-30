@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.core.db import get_db, set_audit_actor
-from src.core.errors import Forbidden, InvalidCredentials, TermsNotAccepted, Unauthorized
+from src.core.errors import Forbidden, InvalidCredentials, TermsNotAccepted, TokenExpired, Unauthorized
 from src.core.security import verify_access_token
 from src.db.models import Session as UserSession
 from src.db.models import User, UserRole
@@ -95,7 +95,7 @@ def get_current_user(
             # row must still be treated as logged out (fail closed).
             session.revoked_at = datetime.now(UTC)
             db.commit()
-            raise Unauthorized()
+            raise TokenExpired()
     _enforce_terms(db, user, request)
     set_audit_actor(db, user.id)
     return user
@@ -134,7 +134,41 @@ def get_user_session(
 
         auth_service.revoke_expired_session(db, session)
         db.commit()
+        raise TokenExpired()
+    session_user = db.get(User, session.user_id)
+    if session_user is not None:
+        _enforce_terms(db, session_user, request)
+    set_audit_actor(db, session.user_id)
+    return session
+
+
+def get_session_for_logout(
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
+    request: Request = None,  # type: ignore[assignment]
+    db: Session = Depends(get_db),
+) -> UserSession | None:
+    """Escape hatch for the setup/dead-end flow: logout must never trap the
+    user. A validly signed but expired token revokes its session and logs
+    out; an unknown/revoked token is treated as already logged out (return
+    None) so the caller still clears cookies with a 204. Only a bad signature
+    is rejected."""
+    token: str | None = None
+    if credentials is not None:
+        token = credentials.credentials
+    elif request is not None:
+        token = request.cookies.get(SESSION_COOKIE) or request.cookies.get(ACCESS_COOKIE)
+    if token is None:
         raise Unauthorized()
+    payload = verify_access_token(token, allow_expired=True)
+    session = db.get(UserSession, uuid.UUID(payload.get("sid", "00000000-0000-0000-0000-000000000000")))
+    if session is None or session.revoked_at is not None:
+        return None
+    if session.expires_at < datetime.now(UTC):
+        from src.auth import service as auth_service  # noqa: PLC0415 (avoids import cycle)
+
+        auth_service.revoke_expired_session(db, session)
+        db.commit()
+        return session
     session_user = db.get(User, session.user_id)
     if session_user is not None:
         _enforce_terms(db, session_user, request)
